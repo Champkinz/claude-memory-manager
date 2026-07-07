@@ -487,13 +487,19 @@ button.type-chip:hover { opacity: 1; border-color: currentColor; }
   font-size: 11px;
   color: var(--ink-4);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .memcard .meta .file {
   font-family: var(--font-mono);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.memcard .meta span:not(.file) {
+  flex-shrink: 0;
 }
 
 .orphan-badge {

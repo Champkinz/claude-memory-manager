@@ -14,6 +14,8 @@
             ? "dark"
             : "light";
       document.documentElement.dataset.theme = theme;
+      // MDXEditor's built-in dark palette keys off this class.
+      document.documentElement.classList.toggle("dark-theme", theme === "dark");
     </script>
   </head>
   <body>

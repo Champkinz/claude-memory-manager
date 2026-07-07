@@ -62,6 +62,7 @@ export function App() {
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
     document.documentElement.dataset.theme = next;
+    document.documentElement.classList.toggle("dark-theme", next === "dark");
     localStorage.setItem("cmm-theme", next);
   };
 
