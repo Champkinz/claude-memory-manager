@@ -83,13 +83,19 @@ interface SaveEngineOptions {
   initialMtimeMs: number;
   initialHash: string;
   /** Return the current payload to persist. */
-  buildRequest: () => { body: string; fields?: { name?: string; description?: string; type?: MemoryType }; raw?: string };
+  buildRequest: () => BuiltRequest;
   /** Detect whether the current state differs from the last saved state. */
   isDirty: () => boolean;
-  /** Mark the current state as the saved baseline. */
-  commitBaseline: () => void;
+  /** Mark the exact payload that was persisted as the saved baseline. */
+  commitBaseline: (sent: BuiltRequest) => void;
   /** Apply a fresh doc from disk (conflict resolution / external change). */
   applyDoc: (doc: MemoryDoc) => void;
+}
+
+interface BuiltRequest {
+  body: string;
+  fields?: { name?: string; description?: string; type?: MemoryType };
+  raw?: string;
 }
 
 function useSaveEngine(opts: SaveEngineOptions) {
@@ -108,26 +114,36 @@ function useSaveEngine(opts: SaveEngineOptions) {
     void qc.invalidateQueries({ queryKey: ["projects"] });
   }, [qc]);
 
-  const saveNow = useCallback(async () => {
+  const saveNow = useCallback(async (force = false) => {
     const o = optsRef.current;
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
-    if (!o.isDirty()) {
+    if (!force && !o.isDirty()) {
       setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
       return;
     }
+    // Snapshot the exact payload we send so mid-flight keystrokes aren't
+    // mistakenly marked saved (baseline must reflect what actually hit disk).
+    const sent = o.buildRequest();
     setStatus("saving");
     setError(null);
     try {
       const result = await api.save(o.slug, o.file, {
-        ...o.buildRequest(),
+        ...sent,
         baseMtimeMs: mtimeRef.current,
         baseHash: hashRef.current,
       });
       mtimeRef.current = result.mtimeMs;
       hashRef.current = result.hash;
-      o.commitBaseline();
-      setStatus(o.isDirty() ? "dirty" : "saved");
+      o.commitBaseline(sent);
+      setConflict(null); // a successful write resolves any stale conflict banner
+      if (o.isDirty()) {
+        // The user kept editing while the save was in flight — persist again.
+        setStatus("dirty");
+        timerRef.current = setTimeout(() => void saveNow(), 700);
+      } else {
+        setStatus("saved");
+      }
       invalidateLists();
     } catch (err) {
       if (err instanceof SaveConflict) {
@@ -182,7 +198,7 @@ function useSaveEngine(opts: SaveEngineOptions) {
         mtimeRef.current = theirs.mtimeMs; // accept their version as base, then overwrite
         hashRef.current = theirs.hash;
         setStatus("dirty");
-        await saveNow();
+        await saveNow(true); // force: local content may equal the old baseline yet must win
       }
     },
     [conflict, saveNow],
@@ -207,7 +223,16 @@ function useSaveEngine(opts: SaveEngineOptions) {
     [invalidateLists],
   );
 
-  return { status, error, conflict, saveNow, schedule, resolveConflict, onExternalChange, mtimeRef };
+  /** Adopt a fresh doc as the new saved baseline (used by the raw⇆rich toggle). */
+  const adoptDoc = useCallback((fresh: MemoryDoc) => {
+    mtimeRef.current = fresh.mtimeMs;
+    hashRef.current = fresh.hash;
+    optsRef.current.applyDoc(fresh);
+    setConflict(null);
+    setStatus("saved");
+  }, []);
+
+  return { status, error, conflict, saveNow, schedule, resolveConflict, onExternalChange, adoptDoc, mtimeRef };
 }
 
 // ============================================================
@@ -411,7 +436,15 @@ function FactEditor({
     () => (localStorage.getItem("cmm-bodyfont") as "serif" | "sans") ?? "serif",
   );
 
-  // Baselines: what's on disk (as the editor would serialize it).
+  // The markdown the WYSIWYG editor is (re)mounted with. Bumping editorKey
+  // forces a clean remount reading this seed — used on external reloads and
+  // raw⇆rich toggles so the editor never shows stale content.
+  const editorSeed = useRef(doc.body);
+  const [editorKey, setEditorKey] = useState(0);
+
+  // Baselines: what's on disk (as the editor would serialize it). `body` is the
+  // editor's *normalized* serialization of the saved content (adopted via the
+  // initialMarkdownNormalize onChange), so normalization alone is never dirty.
   const baseline = useRef({
     body: doc.body,
     raw: doc.raw,
@@ -422,16 +455,8 @@ function FactEditor({
   const stateRef = useRef({ name, description, type, rawMode, rawText });
   stateRef.current = { name, description, type, rawMode, rawText };
 
-  // After mount, adopt the editor's own serialization as the body baseline so
-  // markdown normalization alone never triggers a save.
-  useEffect(() => {
-    const t = setTimeout(() => {
-      const md = editorRef.current?.getMarkdown();
-      if (md !== undefined) baseline.current.body = md;
-    }, 60);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const currentBody = () =>
+    editorRef.current?.getMarkdown() ?? lastMarkdown.current ?? baseline.current.body;
 
   const engine = useSaveEngine({
     slug,
@@ -442,7 +467,7 @@ function FactEditor({
       const s = stateRef.current;
       if (s.rawMode) return { body: "", raw: s.rawText };
       return {
-        body: editorRef.current?.getMarkdown() ?? lastMarkdown.current ?? baseline.current.body,
+        body: currentBody(),
         fields: {
           name: s.name,
           description: s.description,
@@ -453,30 +478,29 @@ function FactEditor({
     isDirty: () => {
       const s = stateRef.current;
       if (s.rawMode) return s.rawText !== baseline.current.raw;
-      const body = editorRef.current?.getMarkdown() ?? lastMarkdown.current ?? baseline.current.body;
       return (
-        body !== baseline.current.body ||
+        currentBody() !== baseline.current.body ||
         s.name !== baseline.current.name ||
         s.description !== baseline.current.description ||
         s.type !== baseline.current.type
       );
     },
-    commitBaseline: () => {
-      const s = stateRef.current;
-      if (s.rawMode) {
-        baseline.current.raw = s.rawText;
+    commitBaseline: (sent) => {
+      // Baseline reflects exactly what was written to disk, not live state —
+      // keystrokes typed mid-save stay dirty and get persisted on the next tick.
+      if (sent.raw !== undefined) {
+        baseline.current.raw = sent.raw;
       } else {
         baseline.current = {
           ...baseline.current,
-          body: editorRef.current?.getMarkdown() ?? baseline.current.body,
-          name: s.name,
-          description: s.description,
-          type: s.type,
+          body: sent.body,
+          name: sent.fields?.name ?? baseline.current.name,
+          description: sent.fields?.description ?? baseline.current.description,
+          type: sent.fields?.type ?? baseline.current.type,
         };
       }
     },
     applyDoc: (fresh) => {
-      editorRef.current?.setMarkdown(fresh.body);
       setName(fresh.fields.name ?? "");
       setDescription(fresh.fields.description ?? "");
       setType(fresh.fields.type);
@@ -488,11 +512,11 @@ function FactEditor({
         description: fresh.fields.description ?? "",
         type: fresh.fields.type,
       };
-      // Re-adopt normalized serialization shortly after setMarkdown.
-      setTimeout(() => {
-        const md = editorRef.current?.getMarkdown();
-        if (md !== undefined) baseline.current.body = md;
-      }, 60);
+      // Remount the editor with the fresh body; its normalize-onChange re-adopts
+      // the body baseline. Keep lastMarkdown in sync for the pre-onChange window.
+      lastMarkdown.current = fresh.body;
+      editorSeed.current = fresh.body;
+      setEditorKey((k) => k + 1);
     },
   });
 
@@ -548,6 +572,22 @@ function FactEditor({
     const next = bodyFont === "serif" ? "sans" : "serif";
     setBodyFont(next);
     localStorage.setItem("cmm-bodyfont", next);
+  };
+
+  // Switching representations: persist the current mode, then reload BOTH from
+  // disk so neither side carries stale content that a first keystroke would
+  // save over the other. (rich↔raw share one file but different projections.)
+  const [switching, setSwitching] = useState(false);
+  const toggleRawMode = async () => {
+    setSwitching(true);
+    try {
+      await engine.saveNow();
+      const fresh = await api.doc(slug, file).catch(() => null);
+      if (fresh) engine.adoptDoc(fresh);
+      setRawMode((v) => !v);
+    } finally {
+      setSwitching(false);
+    }
   };
 
   const doDelete = async () => {
@@ -655,13 +695,20 @@ function FactEditor({
           ) : (
             <WikiLinkContext.Provider value={wikiCtx}>
               <MDXEditor
+                key={editorKey}
                 ref={editorRef}
-                markdown={doc.body}
+                markdown={editorSeed.current}
                 plugins={plugins}
                 contentEditableClassName="cmm-content"
-                onChange={(md) => {
+                onChange={(md, isNormalize) => {
                   lastMarkdown.current = md;
-                  engine.schedule();
+                  if (isNormalize) {
+                    // Editor normalized the seed on (re)mount — adopt as baseline,
+                    // don't treat as a user edit.
+                    baseline.current.body = md;
+                  } else {
+                    engine.schedule();
+                  }
                 }}
                 onError={() => setParseError(true)}
                 toMarkdownOptions={{ bullet: "-", emphasis: "*", listItemIndent: "one", rule: "-" }}
@@ -687,9 +734,9 @@ function FactEditor({
       <div className="statusbar">
         <SaveDot status={engine.status} />
         <span className="grow" />
-        <button className="metabtn" onClick={() => setRawMode((v) => !v)}>
+        <button className="metabtn" onClick={() => void toggleRawMode()} disabled={switching}>
           <SquarePen size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
-          {rawMode ? "rich text" : "raw"}
+          {switching ? "…" : rawMode ? "rich text" : "raw"}
         </button>
         {!rawMode && (
           <button className="metabtn" onClick={toggleBodyFont}>
@@ -720,8 +767,8 @@ function IndexEditor({ doc, fsEvent }: { doc: MemoryDoc; fsEvent: FsEvent | null
     initialHash: doc.hash,
     buildRequest: () => ({ body: "", raw: stateRef.current }),
     isDirty: () => stateRef.current !== baseline.current,
-    commitBaseline: () => {
-      baseline.current = stateRef.current;
+    commitBaseline: (sent) => {
+      baseline.current = sent.raw ?? baseline.current;
     },
     applyDoc: (fresh) => {
       setText(fresh.raw);

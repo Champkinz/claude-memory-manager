@@ -15,12 +15,19 @@ import { listHistory, readHistoryVersion } from "./history.ts";
 import { search } from "./search.ts";
 import { subscribe } from "./watch.ts";
 import { PathError, PROJECTS_ROOT } from "./paths.ts";
+import { denialReason } from "./security.ts";
 import type { CreateRequest, SaveRequest } from "../shared/types.ts";
 
 const PORT = Number(process.env.CMM_PORT ?? 4747);
 
 const json = (data: unknown, status = 200) =>
   Response.json(data, { status });
+
+/** 403 Response when a request must be denied (DNS-rebinding / CSRF), else null. */
+function securityDenial(req: Request): Response | null {
+  const reason = denialReason(req);
+  return reason ? json({ error: `forbidden: ${reason}` }, 403) : null;
+}
 
 function errorResponse(err: unknown): Response {
   if (err instanceof ConflictError) {
@@ -32,7 +39,9 @@ function errorResponse(err: unknown): Response {
   return json({ error: "internal error" }, 500);
 }
 
-async function guard(fn: () => Promise<Response>): Promise<Response> {
+async function guard(req: Request, fn: () => Promise<Response>): Promise<Response> {
+  const denied = securityDenial(req);
+  if (denied) return denied;
   try {
     return await fn();
   } catch (err) {
@@ -48,16 +57,16 @@ const server = Bun.serve({
     "/": index,
 
     "/api/projects": {
-      GET: () => guard(async () => json(await listProjects())),
+      GET: (req) => guard(req, async () => json(await listProjects())),
     },
 
     "/api/projects/:slug/memories": {
-      GET: (req) => guard(async () => json(await listMemories(req.params.slug))),
+      GET: (req) => guard(req, async () => json(await listMemories(req.params.slug))),
     },
 
     "/api/memories": {
       POST: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           const body = (await req.json()) as CreateRequest;
           return json(await createMemory(body), 201);
         }),
@@ -65,15 +74,15 @@ const server = Bun.serve({
 
     "/api/projects/:slug/memories/:file": {
       GET: (req) =>
-        guard(async () => json(await readMemory(req.params.slug, decodeURIComponent(req.params.file)))),
+        guard(req, async () => json(await readMemory(req.params.slug, decodeURIComponent(req.params.file)))),
       PUT: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           const payload = (await req.json()) as SaveRequest;
           const result = await saveMemory(req.params.slug, decodeURIComponent(req.params.file), payload);
           return json({ ok: true, ...result });
         }),
       DELETE: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           await deleteMemory(req.params.slug, decodeURIComponent(req.params.file));
           return json({ ok: true });
         }),
@@ -81,7 +90,7 @@ const server = Bun.serve({
 
     "/api/projects/:slug/memories/:file/index-line": {
       POST: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           await addToIndex(req.params.slug, decodeURIComponent(req.params.file));
           return json({ ok: true });
         }),
@@ -89,12 +98,12 @@ const server = Bun.serve({
 
     "/api/projects/:slug/memories/:file/history": {
       GET: (req) =>
-        guard(async () => json(await listHistory(req.params.slug, decodeURIComponent(req.params.file)))),
+        guard(req, async () => json(await listHistory(req.params.slug, decodeURIComponent(req.params.file)))),
     },
 
     "/api/projects/:slug/memories/:file/history/:id": {
       GET: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           const content = await readHistoryVersion(
             req.params.slug,
             decodeURIComponent(req.params.file),
@@ -104,7 +113,7 @@ const server = Bun.serve({
           return json({ content });
         }),
       POST: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           const result = await restoreMemory(
             req.params.slug,
             decodeURIComponent(req.params.file),
@@ -116,14 +125,16 @@ const server = Bun.serve({
 
     "/api/search": {
       GET: (req) =>
-        guard(async () => {
+        guard(req, async () => {
           const q = new URL(req.url).searchParams.get("q") ?? "";
           return json(await search(q));
         }),
     },
 
     "/api/events": {
-      GET: () => {
+      GET: (req) => {
+        const denied = securityDenial(req);
+        if (denied) return denied;
         let cleanup = () => {};
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {

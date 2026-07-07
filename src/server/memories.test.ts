@@ -146,6 +146,35 @@ describe("saveMemory", () => {
     expect(history).toHaveLength(1);
   });
 
+  test("CRLF fact file keeps its line endings on save (no mixed EOL)", async () => {
+    const crlf = "---\r\nname: crlf-fact\r\ndescription: d\r\nmetadata:\r\n  type: project\r\n---\r\nOriginal body.\r\n";
+    await Bun.write(join(DIR, "project_sample.md"), crlf);
+    const doc = await readMemory(SLUG, "project_sample.md");
+    await saveMemory(SLUG, "project_sample.md", {
+      body: doc.body + "Added line.\n",
+      baseMtimeMs: doc.mtimeMs,
+      baseHash: doc.hash,
+    });
+    const raw = await Bun.file(join(DIR, "project_sample.md")).text();
+    expect(raw.startsWith("---\r\nname: crlf-fact\r\n")).toBe(true); // fences stayed CRLF
+    expect(raw).not.toMatch(/---\n/); // no LF-only fence introduced
+    expect(raw).toContain("Added line.");
+  });
+
+  test("no-op save on a CRLF file does not rewrite it", async () => {
+    const crlf = "---\r\nname: x\r\ndescription: d\r\ntype: feedback\r\n---\r\nBody.\r\n";
+    await Bun.write(join(DIR, "project_sample.md"), crlf);
+    const doc = await readMemory(SLUG, "project_sample.md");
+    const res = await saveMemory(SLUG, "project_sample.md", {
+      body: doc.body,
+      fields: { name: doc.fields.name!, description: doc.fields.description!, type: doc.fields.type! },
+      baseMtimeMs: doc.mtimeMs,
+      baseHash: doc.hash,
+    });
+    expect(res.noop).toBe(true);
+    expect(await Bun.file(join(DIR, "project_sample.md")).text()).toBe(crlf);
+  });
+
   test("raw save writes verbatim", async () => {
     const doc = await readMemory(SLUG, "project_sample.md");
     const raw = "---\ntotally: custom\n---\nhand-written\n";
@@ -176,6 +205,21 @@ describe("create / delete / index", () => {
     expect(first.file).not.toBe(second.file);
   });
 
+  test("createMemory rejects a path-traversal type (no arbitrary-file write)", async () => {
+    const evil = join(FIXTURE_ROOT, "..", "PWNED_x.md");
+    expect(
+      createMemory({
+        slug: SLUG,
+        name: "x",
+        // @ts-expect-error deliberately invalid type to exercise the guard
+        type: "../../../PWNED",
+        description: "",
+        body: "malicious",
+      }),
+    ).rejects.toThrow();
+    expect(await Bun.file(evil).exists()).toBe(false);
+  });
+
   test("deleteMemory removes file, index line, and snapshots content", async () => {
     await deleteMemory(SLUG, "other_fact.md");
     expect(await Bun.file(join(DIR, "other_fact.md")).exists()).toBe(false);
@@ -194,6 +238,57 @@ describe("create / delete / index", () => {
     expect(index).toContain("- [orphan](orphan_fact.md) — not indexed");
     const memories = await listMemories(SLUG);
     expect(memories.find((m) => m.file === "orphan_fact.md")!.orphan).toBe(false);
+  });
+
+  test("delete preserves hand-written prose that merely mentions the file", async () => {
+    const prose = `# Project Memory
+
+See the setup in (other_fact.md) for details.
+
+## Facts
+- [sample-fact](project_sample.md) — A sample fact
+- [other](other_fact.md) — another one
+`;
+    await Bun.write(join(DIR, "MEMORY.md"), prose);
+    await deleteMemory(SLUG, "other_fact.md");
+    const index = await Bun.file(join(DIR, "MEMORY.md")).text();
+    // The bullet line is gone…
+    expect(index).not.toContain("- [other](other_fact.md)");
+    // …but the hand-written prose sentence survives.
+    expect(index).toContain("See the setup in (other_fact.md) for details.");
+  });
+
+  test("description edit targets the bullet, not a preceding prose mention", async () => {
+    const prose = `# Project Memory
+
+Related: see (project_sample.md) which explains the setup.
+
+- [sample-fact](project_sample.md) — A sample fact
+`;
+    await Bun.write(join(DIR, "MEMORY.md"), prose);
+    const doc = await readMemory(SLUG, "project_sample.md");
+    await saveMemory(SLUG, "project_sample.md", {
+      body: doc.body,
+      fields: { description: "New description" },
+      baseMtimeMs: doc.mtimeMs,
+      baseHash: doc.hash,
+    });
+    const index = await Bun.file(join(DIR, "MEMORY.md")).text();
+    expect(index).toContain("Related: see (project_sample.md) which explains the setup.");
+    expect(index).toContain("- [sample-fact](project_sample.md) — New description");
+  });
+
+  test("index sync does not confuse a file whose name is a substring of another", async () => {
+    await Bun.write(join(DIR, "note.md"), "---\nname: note\ndescription: n\ntype: user\n---\nb\n");
+    await Bun.write(join(DIR, "big-note.md"), "---\nname: big\ndescription: b\ntype: user\n---\nb\n");
+    await Bun.write(
+      join(DIR, "MEMORY.md"),
+      "# I\n- [note](note.md) — n\n- [big](big-note.md) — b\n",
+    );
+    await deleteMemory(SLUG, "note.md");
+    const index = await Bun.file(join(DIR, "MEMORY.md")).text();
+    expect(index).not.toContain("(note.md)");
+    expect(index).toContain("- [big](big-note.md) — b"); // unaffected
   });
 });
 

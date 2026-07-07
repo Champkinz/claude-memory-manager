@@ -8,7 +8,8 @@ import {
   updateFrontmatter,
 } from "./frontmatter.ts";
 import { readHistoryVersion, snapshot } from "./history.ts";
-import { memoryDir, memoryFile, launchPathFromSlug, prettyNameFromSlug, PROJECTS_ROOT, PathError } from "./paths.ts";
+import { assertFile, memoryDir, memoryFile, launchPathFromSlug, prettyNameFromSlug, PROJECTS_ROOT, PathError } from "./paths.ts";
+import { MEMORY_TYPES } from "../shared/types.ts";
 import type {
   CreateRequest,
   MemoryDoc,
@@ -64,7 +65,7 @@ export async function listProjects(): Promise<ProjectSummary[]> {
     for (const f of mdFiles) {
       const s = await stat(join(dir, f)).catch(() => null);
       if (s && s.mtimeMs > lastModifiedMs) lastModifiedMs = s.mtimeMs;
-      if (f !== INDEX_FILE && hasIndex && !indexContent.includes(`(${f})`)) orphanCount++;
+      if (f !== INDEX_FILE && hasIndex && !hasIndexLine(indexContent, f)) orphanCount++;
     }
     out.push({
       slug,
@@ -102,7 +103,7 @@ export async function listMemories(slug: string): Promise<MemorySummary[]> {
       name: fields.name ?? file.replace(/\.md$/, ""),
       description: fields.description ?? "",
       type: fields.type,
-      orphan: hasIndex && !indexContent.includes(`(${file})`),
+      orphan: hasIndex && !hasIndexLine(indexContent, file),
       mtimeMs: s.mtimeMs,
       sizeBytes: s.size,
     });
@@ -174,9 +175,9 @@ export async function saveMemory(
   } else if (file === INDEX_FILE) {
     next = req.body;
   } else {
-    const { fmText } = splitFrontmatter(existing);
-    const updatedFm = updateFrontmatter(fmText, req.fields ?? {});
-    next = joinFrontmatter(updatedFm, req.body);
+    const split = splitFrontmatter(existing);
+    const updatedFm = updateFrontmatter(split.fmText, req.fields ?? {});
+    next = joinFrontmatter(updatedFm, req.body, split);
   }
 
   // No-op guard: never rewrite (and never reformat) an unchanged file.
@@ -211,13 +212,18 @@ function slugifyName(name: string): string {
 }
 
 export async function createMemory(req: CreateRequest): Promise<{ file: string }> {
-  const dir = memoryDir(req.slug);
-  await mkdir(dir, { recursive: true });
-  const base = `${req.type}_${slugifyName(req.name)}`;
-  let file = `${base}.md`;
-  for (let i = 2; await Bun.file(join(dir, file)).exists(); i++) {
-    file = `${base}_${i}.md`;
+  // req.type flows into the filename — reject anything not a known type so it
+  // can never contribute path separators or traversal segments.
+  if (!(MEMORY_TYPES as readonly string[]).includes(req.type)) {
+    throw new PathError(`invalid memory type: ${req.type}`);
   }
+  const dir = memoryDir(req.slug);
+  const base = `${req.type}_${slugifyName(req.name)}`;
+  let file = assertFile(`${base}.md`);
+  for (let i = 2; await Bun.file(join(dir, file)).exists(); i++) {
+    file = assertFile(`${base}_${i}.md`);
+  }
+  await mkdir(dir, { recursive: true });
   const fm = newFrontmatter({ name: req.name, description: req.description, type: req.type });
   await atomicWrite(join(dir, file), joinFrontmatter(fm, req.body.endsWith("\n") ? req.body : req.body + "\n"));
   await appendIndexLine(req.slug, file, req.name, req.description);
@@ -255,6 +261,25 @@ export function formatIndexLine(file: string, name: string, description: string)
   return hook ? `- [${name}](${file}) — ${hook}` : `- [${name}](${file})`;
 }
 
+/**
+ * Match a markdown list-item link line pointing at `file`, e.g.
+ *   - [name](file.md) — hook
+ *   * [name](path/file.md)
+ * Anchoring on the bullet + link shape (not a bare `(file.md)` substring) means
+ * hand-written prose that merely mentions the file is never touched, and a fact
+ * whose name is a substring of another's isn't matched by accident.
+ */
+function indexLineMatcher(file: string): RegExp {
+  const esc = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^\\s*[-*]\\s+\\[[^\\]]*\\]\\((?:\\./)?${esc}\\)`);
+}
+
+/** True when the index already has a bullet line for this file. */
+function hasIndexLine(content: string, file: string): boolean {
+  const re = indexLineMatcher(file);
+  return content.split("\n").some((l) => re.test(l));
+}
+
 async function updateIndexLine(
   slug: string,
   file: string,
@@ -263,7 +288,8 @@ async function updateIndexLine(
   const content = await readIndex(slug);
   if (content === null) return;
   const lines = content.split("\n");
-  const i = lines.findIndex((l) => l.includes(`(${file})`));
+  const re = indexLineMatcher(file);
+  const i = lines.findIndex((l) => re.test(l));
   if (i === -1) return; // orphan — user can add explicitly
   lines[i] = formatIndexLine(file, fields.name, fields.description);
   await writeIndex(slug, lines.join("\n"), content);
@@ -278,7 +304,7 @@ export async function appendIndexLine(
   let content = await readIndex(slug);
   const previous = content;
   if (content === null) content = "# Memory Index\n";
-  if (content.includes(`(${file})`)) return;
+  if (hasIndexLine(content, file)) return;
   if (!content.endsWith("\n")) content += "\n";
   content += formatIndexLine(file, name, description) + "\n";
   await writeIndex(slug, content, previous);
@@ -288,7 +314,9 @@ async function removeIndexLine(slug: string, file: string): Promise<void> {
   const content = await readIndex(slug);
   if (content === null) return;
   const lines = content.split("\n");
-  const filtered = lines.filter((l) => !l.includes(`(${file})`));
+  const re = indexLineMatcher(file);
+  // Remove only the bullet line(s) for this file — never prose that mentions it.
+  const filtered = lines.filter((l) => !re.test(l));
   if (filtered.length === lines.length) return;
   await writeIndex(slug, filtered.join("\n"), content);
 }

@@ -40,6 +40,21 @@ describe("splitFrontmatter", () => {
     expect(fmText).toBeNull();
     expect(body).toBe(raw);
   });
+
+  test("CRLF file round-trips byte-identically via preserved fences", () => {
+    const raw = "---\r\nname: x\r\ntype: feedback\r\n---\r\nBody line.\r\n";
+    const split = splitFrontmatter(raw);
+    expect(split.openFence).toBe("---\r\n");
+    expect(split.closeFence).toBe("---\r\n");
+    expect(joinFrontmatter(split.fmText, split.body, split)).toBe(raw);
+  });
+
+  test("closing fence with trailing space and no final newline is preserved", () => {
+    const raw = "---\nname: x\n--- ";
+    const split = splitFrontmatter(raw);
+    expect(split.closeFence).toBe("--- ");
+    expect(joinFrontmatter(split.fmText, split.body, split)).toBe(raw);
+  });
 });
 
 // ---------- unit: readFields tolerates both layouts ----------
@@ -101,6 +116,12 @@ describe("updateFrontmatter", () => {
     const f = readFields(out);
     expect(f.name).toBe("n");
     expect(f.type).toBe("user");
+  });
+
+  test("field edit never discards sequence/scalar frontmatter", () => {
+    // A YAML sequence as frontmatter must be left untouched, not rebuilt as {}.
+    expect(updateFrontmatter("- item1\n- item2\n", { name: "n" })).toBe("- item1\n- item2\n");
+    expect(updateFrontmatter("just a scalar\n", { description: "d" })).toBe("just a scalar\n");
   });
 });
 

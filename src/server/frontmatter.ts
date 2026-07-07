@@ -17,15 +17,21 @@ export interface SplitFile {
   fmText: string | null;
   /** Exact body text after the closing fence (or whole file) */
   body: string;
+  /** Exact opening fence line incl. trailing whitespace/EOL (e.g. "---\r\n") */
+  openFence: string;
+  /** Exact closing fence line incl. trailing whitespace/EOL */
+  closeFence: string;
 }
 
+const DEFAULT_FENCE = "---\n";
 const OPEN_FENCE = /^---[ \t]*\r?\n/;
 
 /** Split raw file content into frontmatter text and body, byte-preserving. */
 export function splitFrontmatter(raw: string): SplitFile {
   const open = raw.match(OPEN_FENCE);
-  if (!open) return { fmText: null, body: raw };
-  const rest = raw.slice(open[0].length);
+  if (!open) return { fmText: null, body: raw, openFence: DEFAULT_FENCE, closeFence: DEFAULT_FENCE };
+  const openFence = open[0];
+  const rest = raw.slice(openFence.length);
   // Find the first line that is exactly a closing fence.
   const lines = rest.split(/(?<=\n)/);
   let offset = 0;
@@ -33,12 +39,14 @@ export function splitFrontmatter(raw: string): SplitFile {
     if (/^---[ \t]*\r?\n?$/.test(line)) {
       const fmText = rest.slice(0, offset);
       const body = rest.slice(offset + line.length);
-      return { fmText, body };
+      // Preserve the exact fence bytes so a round-trip is byte-identical even
+      // for CRLF files, trailing-space fences, or a final fence with no newline.
+      return { fmText, body, openFence, closeFence: line };
     }
     offset += line.length;
   }
   // No closing fence — treat the whole file as body.
-  return { fmText: null, body: raw };
+  return { fmText: null, body: raw, openFence: DEFAULT_FENCE, closeFence: DEFAULT_FENCE };
 }
 
 export interface ParsedFields {
@@ -110,11 +118,16 @@ export function updateFrontmatter(fmText: string | null, updates: FieldUpdates):
   if (!changed) return fmText;
 
   const doc: Document = parseDocument(fmText ?? "");
-  if (doc.contents == null || !isMap(doc.contents)) {
-    // Empty or scalar frontmatter — rebuild minimal map.
+  if (doc.contents == null) {
+    // Empty frontmatter — safe to build a fresh map.
     const fresh = parseDocument("{}\n");
     fresh.contents = fresh.createNode({}) as typeof fresh.contents;
     return applyToDoc(fresh, updates, { hasTopType: false, hasMetaType: false });
+  }
+  if (!isMap(doc.contents)) {
+    // Frontmatter is a sequence or scalar — mutating it would discard the
+    // user's content. Leave it untouched rather than silently destroy it.
+    return fmText;
   }
   const hasTopType = doc.hasIn(["type"]);
   const hasMetaType = doc.hasIn(["metadata", "type"]);
@@ -136,10 +149,17 @@ function applyToDoc(
   return doc.toString({ lineWidth: 0 });
 }
 
-/** Reassemble a file from frontmatter text + body. */
-export function joinFrontmatter(fmText: string | null, body: string): string {
+/** Reassemble a file from frontmatter text + body, reusing the original fence
+ *  bytes when given (preserves CRLF / trailing-space / no-final-newline fences). */
+export function joinFrontmatter(
+  fmText: string | null,
+  body: string,
+  fences?: { openFence: string; closeFence: string },
+): string {
   if (fmText == null) return body;
-  return `---\n${fmText}---\n${body}`;
+  const open = fences?.openFence ?? DEFAULT_FENCE;
+  const close = fences?.closeFence ?? DEFAULT_FENCE;
+  return `${open}${fmText}${close}${body}`;
 }
 
 /** Build fresh frontmatter for a new memory. */
