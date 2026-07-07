@@ -97,13 +97,32 @@ describe("saveMemory", () => {
     expect(await listHistory(SLUG, "project_sample.md")).toHaveLength(0);
   });
 
-  test("stale baseMtimeMs raises ConflictError with current doc", async () => {
+  test("stale baseHash raises ConflictError with current doc", async () => {
     const doc = await readMemory(SLUG, "project_sample.md");
-    // External writer changes the file.
+    // External writer changes the file (possibly within the same ms — the
+    // content hash catches what mtime granularity can miss).
     await Bun.write(join(DIR, "project_sample.md"), FACT + "\nexternal edit\n");
     expect(
-      saveMemory(SLUG, "project_sample.md", { body: "mine", baseMtimeMs: doc.mtimeMs }),
+      saveMemory(SLUG, "project_sample.md", {
+        body: "mine",
+        baseMtimeMs: doc.mtimeMs,
+        baseHash: doc.hash,
+      }),
     ).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  test("content-preserving touch does not conflict when hash matches", async () => {
+    const doc = await readMemory(SLUG, "project_sample.md");
+    // Rewrite identical content — mtime moves, content doesn't.
+    await Bun.write(join(DIR, "project_sample.md"), FACT);
+    const result = await saveMemory(SLUG, "project_sample.md", {
+      body: doc.body + "\nappended\n",
+      baseMtimeMs: doc.mtimeMs,
+      baseHash: doc.hash,
+    });
+    expect(result.noop).toBe(false);
+    const raw = await Bun.file(join(DIR, "project_sample.md")).text();
+    expect(raw).toContain("appended");
   });
 
   test("description edit syncs the MEMORY.md index line, leaving structure alone", async () => {

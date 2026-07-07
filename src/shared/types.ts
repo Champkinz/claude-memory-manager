@@ -51,6 +51,8 @@ export interface MemoryDoc {
   /** Raw file content, for source mode */
   raw: string;
   mtimeMs: number;
+  /** sha256 of raw — used for save conflict detection */
+  hash: string;
   isIndex: boolean;
 }
 
@@ -66,11 +68,16 @@ export interface SaveRequest {
   raw?: string;
   /** mtime the client loaded; server rejects with 409 if disk differs */
   baseMtimeMs: number;
+  /** sha256 of the raw content the client loaded — authoritative conflict check
+      (mtime alone can collide when two writes land in the same millisecond) */
+  baseHash?: string;
 }
 
 export interface SaveResponse {
   ok: true;
   mtimeMs: number;
+  /** sha256 of what is now on disk */
+  hash: string;
   /** true when the write was skipped because nothing changed */
   noop: boolean;
 }

@@ -27,6 +27,10 @@ export class ConflictError extends Error {
 }
 export class NotFoundError extends Error {}
 
+export function hashOf(content: string): string {
+  return new Bun.CryptoHasher("sha256").update(content).digest("hex");
+}
+
 // ---------- listing ----------
 
 export async function listProjects(): Promise<ProjectSummary[]> {
@@ -114,11 +118,12 @@ export async function readMemory(slug: string, file: string): Promise<MemoryDoc>
   if (!(await f.exists())) throw new NotFoundError(`${slug}/${file}`);
   const [raw, s] = await Promise.all([f.text(), stat(path)]);
   const isIndex = file === INDEX_FILE;
+  const hash = hashOf(raw);
   if (isIndex) {
     return {
       slug, file, body: raw,
       fields: { name: null, description: null, type: null },
-      extraFields: {}, raw, mtimeMs: s.mtimeMs, isIndex,
+      extraFields: {}, raw, mtimeMs: s.mtimeMs, hash, isIndex,
     };
   }
   const { fmText, body } = splitFrontmatter(raw);
@@ -127,7 +132,7 @@ export async function readMemory(slug: string, file: string): Promise<MemoryDoc>
     slug, file, body,
     fields: { name: fields.name, description: fields.description, type: fields.type },
     extraFields: fields.extraFields,
-    raw, mtimeMs: s.mtimeMs, isIndex,
+    raw, mtimeMs: s.mtimeMs, hash, isIndex,
   };
 }
 
@@ -147,15 +152,21 @@ export async function saveMemory(
   slug: string,
   file: string,
   req: SaveRequest,
-): Promise<{ mtimeMs: number; noop: boolean }> {
+): Promise<{ mtimeMs: number; hash: string; noop: boolean }> {
   const path = memoryFile(slug, file);
   const f = Bun.file(path);
   if (!(await f.exists())) throw new NotFoundError(`${slug}/${file}`);
   const s = await stat(path);
-  if (Math.abs(s.mtimeMs - req.baseMtimeMs) > 0.001) {
+  const existing = await f.text();
+  // Content hash is the authoritative conflict check (mtime granularity can
+  // miss same-millisecond writes; a content-preserving touch shouldn't 409).
+  const conflicted =
+    req.baseHash !== undefined
+      ? req.baseHash !== hashOf(existing)
+      : Math.abs(s.mtimeMs - req.baseMtimeMs) > 0.001;
+  if (conflicted) {
     throw new ConflictError(await readMemory(slug, file));
   }
-  const existing = await f.text();
 
   let next: string;
   if (req.raw !== undefined) {
@@ -170,7 +181,7 @@ export async function saveMemory(
 
   // No-op guard: never rewrite (and never reformat) an unchanged file.
   if (next === existing) {
-    return { mtimeMs: s.mtimeMs, noop: true };
+    return { mtimeMs: s.mtimeMs, hash: hashOf(existing), noop: true };
   }
 
   await snapshot(slug, file, existing);
@@ -190,7 +201,7 @@ export async function saveMemory(
   }
 
   const after = await stat(path);
-  return { mtimeMs: after.mtimeMs, noop: false };
+  return { mtimeMs: after.mtimeMs, hash: hashOf(next), noop: false };
 }
 
 // ---------- create / delete / rename ----------

@@ -1,0 +1,139 @@
+import { Brain, Moon, Plus, Search, Sun } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
+import { useFsEvents } from "./api.ts";
+import { CommandPalette } from "./components/CommandPalette.tsx";
+import { EditorPane } from "./components/EditorPane.tsx";
+import { MemoryList } from "./components/MemoryList.tsx";
+import { ProjectRail } from "./components/ProjectRail.tsx";
+import { NewMemoryDialog } from "./components/NewMemoryDialog.tsx";
+import type { FsEvent } from "../shared/types.ts";
+
+/** #/<slug>/<file> hash routing — survives refresh, enables deep links. */
+function parseHash(): { slug: string | null; file: string | null } {
+  const h = location.hash.replace(/^#\/?/, "");
+  if (!h) return { slug: null, file: null };
+  const [slug, ...rest] = h.split("/");
+  const file = rest.join("/");
+  return { slug: slug || null, file: file ? decodeURIComponent(file) : null };
+}
+
+export function App() {
+  const [route, setRoute] = useState(parseHash);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [fsEvent, setFsEvent] = useState<FsEvent | null>(null);
+  const [theme, setTheme] = useState<"light" | "dark">(
+    () => (document.documentElement.dataset.theme as "light" | "dark") ?? "light",
+  );
+
+  const navigate = useCallback((slug: string, file: string) => {
+    const hash = file ? `#/${slug}/${encodeURIComponent(file)}` : `#/${slug}`;
+    if (location.hash !== hash) location.hash = hash;
+    setRoute({ slug, file: file || null });
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+      if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setNewOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useFsEvents(setFsEvent);
+
+  const layout = useDefaultLayout({ id: "cmm-panels", panelIds: ["rail", "list", "editor"] });
+
+  const toggleTheme = () => {
+    const next = theme === "light" ? "dark" : "light";
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("cmm-theme", next);
+  };
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">
+            <Brain size={13} strokeWidth={2.2} />
+          </span>
+          Claude Memory
+        </div>
+        <div className="spacer" />
+        <button className="searchbtn" onClick={() => setPaletteOpen(true)}>
+          <Search size={13} />
+          Search memories…
+          <kbd>⌘K</kbd>
+        </button>
+        <button className="btn-primary" onClick={() => setNewOpen(true)}>
+          <Plus size={14} />
+          New
+        </button>
+        <button className="iconbtn" onClick={toggleTheme} title="Toggle theme">
+          {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+        </button>
+      </header>
+
+      <div className="main">
+        <Group
+          orientation="horizontal"
+          defaultLayout={layout.defaultLayout}
+          onLayoutChanged={layout.onLayoutChanged}
+          style={{ height: "100%" }}
+        >
+          <Panel id="rail" defaultSize="250px" minSize="170px" maxSize="360px" collapsible>
+            <ProjectRail activeSlug={route.slug} onSelect={(slug) => navigate(slug, "")} />
+          </Panel>
+          <Separator className="resize-handle" />
+          <Panel id="list" defaultSize="340px" minSize="250px" maxSize="480px">
+            {route.slug ? (
+              <MemoryList
+                slug={route.slug}
+                activeFile={route.file}
+                onSelect={(file) => navigate(route.slug!, file)}
+              />
+            ) : (
+              <div className="listpane">
+                <div className="empty-state">
+                  <Brain size={30} strokeWidth={1.3} />
+                  <div className="hint">Pick a project to browse its memories</div>
+                </div>
+              </div>
+            )}
+          </Panel>
+          <Separator className="resize-handle" />
+          <Panel id="editor" minSize="380px">
+            <EditorPane slug={route.slug} file={route.file} fsEvent={fsEvent} navigate={navigate} />
+          </Panel>
+        </Group>
+      </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />
+      {newOpen && (
+        <NewMemoryDialog
+          defaultSlug={route.slug}
+          onClose={() => setNewOpen(false)}
+          onCreated={(slug, file) => {
+            setNewOpen(false);
+            navigate(slug, file);
+          }}
+        />
+      )}
+    </div>
+  );
+}
