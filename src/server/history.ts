@@ -20,7 +20,11 @@ function historyDir(slug: string, file: string): string {
 export async function snapshot(slug: string, file: string, previousContent: string): Promise<void> {
   const dir = historyDir(slug, file);
   await mkdir(dir, { recursive: true });
-  await Bun.write(join(dir, `${Date.now()}.md`), previousContent);
+  // Two saves in the same millisecond must not overwrite each other — bump the
+  // timestamp until the filename is free. Snapshot ids stay sortable.
+  let ts = Date.now();
+  while (await Bun.file(join(dir, `${ts}.md`)).exists()) ts++;
+  await Bun.write(join(dir, `${ts}.md`), previousContent);
   await prune(dir);
 }
 

@@ -18,7 +18,7 @@ const {
   readMemory,
   saveMemory,
 } = await import("./memories.ts");
-const { listHistory } = await import("./history.ts");
+const { listHistory, snapshot } = await import("./history.ts");
 const { assertFile, PathError } = await import("./paths.ts");
 
 const SLUG = "-Users-test-my-app";
@@ -141,9 +141,18 @@ describe("saveMemory", () => {
 
   test("save snapshots previous version to app-owned history", async () => {
     const doc = await readMemory(SLUG, "project_sample.md");
-    await saveMemory(SLUG, "project_sample.md", { body: "changed\n", baseMtimeMs: doc.mtimeMs });
+    await saveMemory(SLUG, "project_sample.md", { body: "changed\n", baseMtimeMs: doc.mtimeMs, baseHash: doc.hash });
     const history = await listHistory(SLUG, "project_sample.md");
     expect(history).toHaveLength(1);
+  });
+
+  test("rapid snapshots in the same millisecond don't overwrite each other", async () => {
+    // Sequential quick saves land in one ms; the id-bump keeps all three.
+    await snapshot(SLUG, "project_sample.md", "version A");
+    await snapshot(SLUG, "project_sample.md", "version B");
+    await snapshot(SLUG, "project_sample.md", "version C");
+    const history = await listHistory(SLUG, "project_sample.md");
+    expect(history.length).toBe(3);
   });
 
   test("CRLF fact file keeps its line endings on save (no mixed EOL)", async () => {

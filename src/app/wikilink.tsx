@@ -48,10 +48,14 @@ export const WikiLinkContext = createContext<WikiLinkResolution | null>(null);
 
 function resolveTarget(target: string, memories: MemorySummary[]): MemorySummary | null {
   const t = target.trim().toLowerCase();
+  if (!t) return null;
+  // Exact matches only (name, filename with or without .md). A loose substring
+  // match would resolve links to unrelated memories and render a false "valid"
+  // chip that navigates to the wrong document, so it's deliberately omitted.
   return (
     memories.find((m) => m.name.toLowerCase() === t) ??
+    memories.find((m) => m.file.toLowerCase() === t) ??
     memories.find((m) => m.file.replace(/\.md$/, "").toLowerCase() === t) ??
-    memories.find((m) => m.name.toLowerCase().includes(t)) ??
     null
   );
 }

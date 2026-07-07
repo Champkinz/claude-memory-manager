@@ -106,6 +106,8 @@ function useSaveEngine(opts: SaveEngineOptions) {
   const mtimeRef = useRef(opts.initialMtimeMs);
   const hashRef = useRef(opts.initialHash);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightRef = useRef(false); // a PUT is outstanding
+  const rerunRef = useRef(false); // a save was requested while one was in flight
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
@@ -118,6 +120,12 @@ function useSaveEngine(opts: SaveEngineOptions) {
     const o = optsRef.current;
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
+    // Never overlap two PUTs — a concurrent save would carry a now-stale hash
+    // and self-409. Coalesce into a single re-run after the current one lands.
+    if (inFlightRef.current) {
+      rerunRef.current = true;
+      return;
+    }
     if (!force && !o.isDirty()) {
       setStatus((s) => (s === "dirty" || s === "saving" ? "saved" : s));
       return;
@@ -125,6 +133,8 @@ function useSaveEngine(opts: SaveEngineOptions) {
     // Snapshot the exact payload we send so mid-flight keystrokes aren't
     // mistakenly marked saved (baseline must reflect what actually hit disk).
     const sent = o.buildRequest();
+    inFlightRef.current = true;
+    rerunRef.current = false;
     setStatus("saving");
     setError(null);
     try {
@@ -137,10 +147,10 @@ function useSaveEngine(opts: SaveEngineOptions) {
       hashRef.current = result.hash;
       o.commitBaseline(sent);
       setConflict(null); // a successful write resolves any stale conflict banner
-      if (o.isDirty()) {
+      if (o.isDirty() || rerunRef.current) {
         // The user kept editing while the save was in flight — persist again.
         setStatus("dirty");
-        timerRef.current = setTimeout(() => void saveNow(), 700);
+        timerRef.current = setTimeout(() => void saveNow(), 300);
       } else {
         setStatus("saved");
       }
@@ -153,6 +163,8 @@ function useSaveEngine(opts: SaveEngineOptions) {
         setStatus("dirty");
         setError(err instanceof Error ? err.message : String(err));
       }
+    } finally {
+      inFlightRef.current = false;
     }
   }, [invalidateLists]);
 
