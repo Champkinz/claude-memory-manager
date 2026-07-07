@@ -27,7 +27,8 @@ bun start          # http://127.0.0.1:4747
   grouped by project.
 - **Create / delete / edit** memories; the matching `MEMORY.md` index line is
   appended / removed / kept in sync automatically (targeted single-line edits —
-  the hand-written index structure is never regenerated).
+  the hand-written index structure is never regenerated). Delete shows an
+  **Undo** toast that restores the file and its index line from history.
 - **Orphan detection** — facts missing from their index get a badge and a
   one-click "add to index".
 - **Live sync** — chokidar watches the memory dirs and pushes SSE events; when a

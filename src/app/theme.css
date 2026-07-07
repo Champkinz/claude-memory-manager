@@ -1073,6 +1073,48 @@ button.type-chip:hover { opacity: 1; border-color: currentColor; }
   margin-top: 20px;
 }
 
+/* undo toast */
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 300px;
+  max-width: 460px;
+  padding: 11px 14px;
+  border-radius: var(--radius-m);
+  background: var(--ink);
+  color: var(--canvas);
+  font-size: 13px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  animation: toast-in 180ms ease;
+}
+
+.toast .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast strong { font-weight: 600; }
+
+.toast-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-s);
+  color: var(--accent);
+  font-weight: 600;
+  transition: background 100ms ease;
+}
+
+.toast-undo:hover { background: rgba(255, 255, 255, 0.1); }
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+}
+
 /* skeletons */
 .skeleton {
   border-radius: var(--radius-s);

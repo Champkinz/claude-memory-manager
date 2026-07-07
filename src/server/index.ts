@@ -10,6 +10,7 @@ import {
   readMemory,
   restoreMemory,
   saveMemory,
+  undoDelete,
 } from "./memories.ts";
 import { listHistory, readHistoryVersion } from "./history.ts";
 import { search } from "./search.ts";
@@ -93,6 +94,14 @@ const server = Bun.serve({
         guard(req, async () => {
           await addToIndex(req.params.slug, decodeURIComponent(req.params.file));
           return json({ ok: true });
+        }),
+    },
+
+    "/api/projects/:slug/memories/:file/undo-delete": {
+      POST: (req) =>
+        guard(req, async () => {
+          const result = await undoDelete(req.params.slug, decodeURIComponent(req.params.file));
+          return json({ ok: true, ...result });
         }),
     },
 

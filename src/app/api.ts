@@ -61,6 +61,14 @@ export const api = {
     if (!res.ok) throw new Error(`delete failed: ${res.status}`);
   },
 
+  async undoDelete(slug: string, file: string): Promise<void> {
+    const res = await fetch(
+      `/api/projects/${slug}/memories/${encodeURIComponent(file)}/undo-delete`,
+      { method: "POST" },
+    );
+    if (!res.ok) throw new Error(`undo failed: ${res.status}`);
+  },
+
   addToIndex: (slug: string, file: string) =>
     fetch(`/api/projects/${slug}/memories/${encodeURIComponent(file)}/index-line`, { method: "POST" }),
 

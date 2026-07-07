@@ -7,7 +7,7 @@ import {
   splitFrontmatter,
   updateFrontmatter,
 } from "./frontmatter.ts";
-import { readHistoryVersion, snapshot } from "./history.ts";
+import { listHistory, readHistoryVersion, snapshot } from "./history.ts";
 import { assertFile, memoryDir, memoryFile, launchPathFromSlug, prettyNameFromSlug, PROJECTS_ROOT, PathError } from "./paths.ts";
 import { MEMORY_TYPES } from "../shared/types.ts";
 import type {
@@ -238,6 +238,25 @@ export async function deleteMemory(slug: string, file: string): Promise<void> {
   await snapshot(slug, file, await f.text());
   await rm(path);
   await removeIndexLine(slug, file);
+}
+
+/**
+ * Undo a delete: recreate the file from its most recent history snapshot and
+ * re-add its MEMORY.md index line. Used by the post-delete "Undo" affordance.
+ */
+export async function undoDelete(slug: string, file: string): Promise<{ file: string }> {
+  const path = memoryFile(slug, file);
+  if (await Bun.file(path).exists()) return { file }; // already back (double-undo)
+  const versions = await listHistory(slug, file);
+  const latest = versions[0]; // listHistory is newest-first
+  if (!latest) throw new NotFoundError(`no history to restore for ${slug}/${file}`);
+  const content = await readHistoryVersion(slug, file, latest.id);
+  if (content === null) throw new NotFoundError(`history ${latest.id} for ${slug}/${file}`);
+  await atomicWrite(path, content);
+  const { fmText } = splitFrontmatter(content);
+  const fields = readFields(fmText);
+  await appendIndexLine(slug, file, fields.name ?? file.replace(/\.md$/, ""), fields.description ?? "");
+  return { file };
 }
 
 // ---------- MEMORY.md index sync ----------

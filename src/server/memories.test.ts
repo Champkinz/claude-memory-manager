@@ -13,10 +13,12 @@ const {
   ConflictError,
   createMemory,
   deleteMemory,
+  NotFoundError,
   listMemories,
   listProjects,
   readMemory,
   saveMemory,
+  undoDelete,
 } = await import("./memories.ts");
 const { listHistory, snapshot } = await import("./history.ts");
 const { assertFile, PathError } = await import("./paths.ts");
@@ -239,6 +241,23 @@ describe("create / delete / index", () => {
 
   test("deleting MEMORY.md is refused", async () => {
     expect(deleteMemory(SLUG, "MEMORY.md")).rejects.toBeInstanceOf(PathError);
+  });
+
+  test("undoDelete restores the file content and its index line", async () => {
+    const before = await Bun.file(join(DIR, "other_fact.md")).text();
+    await deleteMemory(SLUG, "other_fact.md");
+    expect(await Bun.file(join(DIR, "other_fact.md")).exists()).toBe(false);
+
+    await undoDelete(SLUG, "other_fact.md");
+    expect(await Bun.file(join(DIR, "other_fact.md")).text()).toBe(before);
+    const index = await Bun.file(join(DIR, "MEMORY.md")).text();
+    expect(index).toContain("- [other](other_fact.md) — another one");
+    const memories = await listMemories(SLUG);
+    expect(memories.find((m) => m.file === "other_fact.md")).toBeDefined();
+  });
+
+  test("undoDelete without history throws", async () => {
+    expect(undoDelete(SLUG, "never_existed.md")).rejects.toBeInstanceOf(NotFoundError);
   });
 
   test("addToIndex fixes an orphan", async () => {

@@ -1,7 +1,8 @@
-import { Brain, Moon, Plus, Search, Sun } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Brain, Moon, Plus, RotateCcw, Search, Sun } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { useFsEvents } from "./api.ts";
+import { api, useFsEvents } from "./api.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EditorPane } from "./components/EditorPane.tsx";
 import { MemoryList } from "./components/MemoryList.tsx";
@@ -23,6 +24,9 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [fsEvent, setFsEvent] = useState<FsEvent | null>(null);
+  const [deleted, setDeleted] = useState<{ slug: string; file: string; name: string } | null>(null);
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const qc = useQueryClient();
   const [theme, setTheme] = useState<"light" | "dark">(
     () => (document.documentElement.dataset.theme as "light" | "dark") ?? "light",
   );
@@ -32,6 +36,23 @@ export function App() {
     if (location.hash !== hash) location.hash = hash;
     setRoute({ slug, file: file || null });
   }, []);
+
+  const showUndo = useCallback((info: { slug: string; file: string; name: string }) => {
+    setDeleted(info);
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    undoTimer.current = setTimeout(() => setDeleted(null), 9000);
+  }, []);
+
+  const undoDelete = useCallback(async () => {
+    if (!deleted) return;
+    const { slug, file } = deleted;
+    setDeleted(null);
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    await api.undoDelete(slug, file).catch(() => {});
+    await qc.invalidateQueries({ queryKey: ["memories", slug] });
+    await qc.invalidateQueries({ queryKey: ["projects"] });
+    navigate(slug, file);
+  }, [deleted, qc, navigate]);
 
   useEffect(() => {
     const onHash = () => setRoute(parseHash());
@@ -119,7 +140,13 @@ export function App() {
           </Panel>
           <Separator className="resize-handle" />
           <Panel id="editor" minSize="380px">
-            <EditorPane slug={route.slug} file={route.file} fsEvent={fsEvent} navigate={navigate} />
+            <EditorPane
+              slug={route.slug}
+              file={route.file}
+              fsEvent={fsEvent}
+              navigate={navigate}
+              onDeleted={showUndo}
+            />
           </Panel>
         </Group>
       </div>
@@ -134,6 +161,18 @@ export function App() {
             navigate(slug, file);
           }}
         />
+      )}
+
+      {deleted && (
+        <div className="toast" role="status">
+          <span className="grow">
+            Deleted <strong>{deleted.name}</strong>
+          </span>
+          <button className="toast-undo" onClick={() => void undoDelete()}>
+            <RotateCcw size={13} />
+            Undo
+          </button>
+        </div>
       )}
     </div>
   );

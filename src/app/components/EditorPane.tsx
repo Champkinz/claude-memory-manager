@@ -427,10 +427,12 @@ function FactEditor({
   doc,
   navigate,
   fsEvent,
+  onDeleted,
 }: {
   doc: MemoryDoc;
   navigate: (slug: string, file: string) => void;
   fsEvent: FsEvent | null;
+  onDeleted: (info: { slug: string; file: string; name: string }) => void;
 }) {
   const { slug, file } = doc;
   const qc = useQueryClient();
@@ -603,10 +605,12 @@ function FactEditor({
   };
 
   const doDelete = async () => {
+    const label = name || file;
     await api.delete(slug, file);
     void qc.invalidateQueries({ queryKey: ["memories", slug] });
     void qc.invalidateQueries({ queryKey: ["projects"] });
     navigate(slug, "");
+    onDeleted({ slug, file, name: label }); // App shows an undo toast
   };
 
   return (
@@ -866,11 +870,13 @@ export function EditorPane({
   file,
   fsEvent,
   navigate,
+  onDeleted,
 }: {
   slug: string | null;
   file: string | null;
   fsEvent: FsEvent | null;
   navigate: (slug: string, file: string) => void;
+  onDeleted: (info: { slug: string; file: string; name: string }) => void;
 }) {
   const { data: doc, isLoading, error } = useDoc(slug, file && file !== "" ? file : null);
 
@@ -919,6 +925,6 @@ export function EditorPane({
   return doc.isIndex ? (
     <IndexEditor key={key} doc={doc} fsEvent={fsEvent} />
   ) : (
-    <FactEditor key={key} doc={doc} fsEvent={fsEvent} navigate={navigate} />
+    <FactEditor key={key} doc={doc} fsEvent={fsEvent} navigate={navigate} onDeleted={onDeleted} />
   );
 }
