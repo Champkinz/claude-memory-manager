@@ -1006,7 +1006,13 @@ export function EditorPane({
 // Wiki pane
 // ============================================================
 
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// Local calendar date (YYYY-MM-DD) — NOT UTC, so the stamped `updated` matches
+// the user's day near midnight.
+const todayISO = () => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
 
 function wikiPlugins() {
   return [
@@ -1071,6 +1077,8 @@ function WikiPageEditor({
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["wiki", slug] });
     void qc.invalidateQueries({ queryKey: ["wiki-pages", slug, subject] });
+    void qc.invalidateQueries({ queryKey: ["wiki-doc", slug, subject, file] }); // refresh 'updated' badge
+    void qc.invalidateQueries({ queryKey: ["projects"] }); // rail wiki indicator
   };
 
   const engine = useSaveEngine<WikiPageDoc>({
@@ -1243,6 +1251,7 @@ function WikiSourceEditor({ doc, navigate, onDeleted }: {
   const invalidate = () => {
     void qc.invalidateQueries({ queryKey: ["wiki", slug] });
     void qc.invalidateQueries({ queryKey: ["wiki-pages", slug, subject] });
+    void qc.invalidateQueries({ queryKey: ["projects"] });
   };
 
   const engine = useSaveEngine<WikiPageDoc>({

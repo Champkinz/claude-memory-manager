@@ -144,6 +144,46 @@ describe("save", () => {
     await saveWikiDoc(SLUG, "", "SCHEMA.md", { body: "", raw: next, baseMtimeMs: doc.mtimeMs, baseHash: doc.hash });
     expect(await Bun.file(join(WDIR, "SCHEMA.md")).text()).toBe(next);
   });
+
+  test("body-only edit of a page missing a source field does not inject an empty one", async () => {
+    // A page authored without `source:` (e.g. by a Claude session).
+    const noSource = "---\ntitle: Nofields\nslug: nofields\nwiki: coop\n---\nBody.\n";
+    await Bun.write(join(WDIR, "coop", "nofields.md"), noSource);
+    const doc = await readWikiDoc(SLUG, "coop", "nofields.md");
+    expect(doc.fields.source).toBeNull();
+    await saveWikiDoc(SLUG, "coop", "nofields.md", {
+      body: doc.body + "More.\n",
+      fields: { title: doc.fields.title ?? "", source: "" }, // client sends "" for the absent field
+      baseMtimeMs: doc.mtimeMs,
+      baseHash: doc.hash,
+      today: "2026-07-08",
+    });
+    const raw = await Bun.file(join(WDIR, "coop", "nofields.md")).text();
+    expect(raw).not.toContain('source:'); // no spurious empty field injected
+    expect(raw).toContain("More.");
+    expect(raw).toContain("updated: 2026-07-08"); // body change still bumps updated
+  });
+});
+
+describe("history key isolation", () => {
+  test("root SCHEMA.md history never collides with a subject named 'root'", async () => {
+    const { wikiHistory } = await import("./wiki.ts");
+    // A real subject literally named "root" with a page — allowed by assertSubject.
+    await createWikiSubject({ slug: SLUG, subject: "root", today: "2026-07-08" });
+    const { file } = await createWikiPage({ slug: SLUG, subject: "root", title: "Schema", body: "x\n", today: "2026-07-08" });
+
+    // Save the root page and the wiki-root SCHEMA.md each once.
+    const rp = await readWikiDoc(SLUG, "root", file);
+    await saveWikiDoc(SLUG, "root", file, { body: rp.body + "page edit\n", baseMtimeMs: rp.mtimeMs, baseHash: rp.hash, today: "2026-07-08" });
+    const sc = await readWikiDoc(SLUG, "", "SCHEMA.md");
+    await saveWikiDoc(SLUG, "", "SCHEMA.md", { body: "", raw: SCHEMA + "edit\n", baseMtimeMs: sc.mtimeMs, baseHash: sc.hash });
+
+    const schemaHist = await wikiHistory(SLUG, "", "SCHEMA.md");
+    const pageHist = await wikiHistory(SLUG, "root", file);
+    // Each has exactly its own single snapshot — no intermixing.
+    expect(schemaHist).toHaveLength(1);
+    expect(pageHist).toHaveLength(1);
+  });
 });
 
 describe("create / delete / undo", () => {

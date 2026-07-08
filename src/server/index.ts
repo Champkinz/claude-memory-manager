@@ -60,6 +60,7 @@ function errorResponse(err: unknown): Response {
   }
   if (err instanceof NotFoundError) return json({ error: err.message }, 404);
   if (err instanceof PathError) return json({ error: err.message }, 400);
+  if (err instanceof URIError) return json({ error: "malformed path encoding" }, 400);
   console.error(err);
   return json({ error: "internal error" }, 500);
 }

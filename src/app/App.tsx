@@ -53,6 +53,7 @@ export function App() {
       await api.wikiUndoDelete(deleted.slug, deleted.subject, deleted.file).catch(() => {});
       await qc.invalidateQueries({ queryKey: ["wiki", deleted.slug] });
       await qc.invalidateQueries({ queryKey: ["wiki-pages", deleted.slug, deleted.subject] });
+      await qc.invalidateQueries({ queryKey: ["projects"] });
       navigate(deleted.slug, `wiki/${deleted.subject}/${deleted.file}`);
     } else {
       await api.undoDelete(deleted.slug, deleted.file).catch(() => {});

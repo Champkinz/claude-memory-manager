@@ -11,6 +11,7 @@ import {
 import { hashOf, ConflictError, NotFoundError } from "./memories.ts";
 import { listHistory, readHistoryVersion, snapshot } from "./history.ts";
 import {
+  assertFile,
   assertSubject,
   PathError,
   wikiDir,
@@ -47,6 +48,7 @@ export async function listWiki(slug: string): Promise<WikiOverview> {
   const subjects: WikiSubjectSummary[] = [];
   for (const name of entries) {
     if (name.startsWith(".")) continue;
+    if (name === "_root") continue; // reserved: the URL sentinel for wiki-root SCHEMA.md
     const sub = join(dir, name);
     const st = await stat(sub).catch(() => null);
     if (!st || !st.isDirectory()) continue;
@@ -145,8 +147,10 @@ async function atomicWrite(path: string, content: string): Promise<void> {
 }
 
 function histKey(subject: string, file: string): string {
-  // Root SCHEMA.md has no subject folder — key it under a fixed valid segment.
-  return subject === "" ? wikiHistoryKey("root", file) : wikiHistoryKey(subject, file);
+  // Root SCHEMA.md has no subject folder. Key it as a 2-segment path
+  // (wiki/<file>) which a subject page (always 3-segment wiki/<subject>/<file>)
+  // can never collide with — so a real subject named "root" is safe.
+  return subject === "" ? `wiki/${assertFile(file)}` : wikiHistoryKey(subject, file);
 }
 
 export async function saveWikiDoc(
@@ -172,15 +176,22 @@ export async function saveWikiDoc(
     next = req.raw; // SCHEMA.md / index.md source edits
   } else {
     const split = splitFrontmatter(existing);
-    // Bump `updated` to today on a real content edit (per wiki/SCHEMA.md).
     const bodyChanged = split.body !== req.body;
-    const fieldUpdates: Record<string, string | undefined> = {
-      title: req.fields?.title,
-      source: req.fields?.source,
+    // Only fold a field into the update when it already exists in the file OR the
+    // incoming value is non-empty — never inject a spurious empty title/source
+    // into a page that (e.g. Claude-authored) lacks that field.
+    const foldField = (key: "title" | "source", val: string | undefined): string | undefined => {
+      if (val === undefined) return undefined;
+      const exists = readField(split.fmText, key) !== null;
+      return exists || val !== "" ? val : undefined;
     };
-    if (req.today && (bodyChanged || req.fields?.title !== undefined || req.fields?.source !== undefined)) {
-      fieldUpdates.updated = req.today;
-    }
+    const fieldUpdates: Record<string, string | undefined> = {
+      title: foldField("title", req.fields?.title),
+      source: foldField("source", req.fields?.source),
+    };
+    const fieldChanged = fieldUpdates.title !== undefined || fieldUpdates.source !== undefined;
+    // Bump `updated` to today on a real content edit (per wiki/SCHEMA.md).
+    if (req.today && (bodyChanged || fieldChanged)) fieldUpdates.updated = req.today;
     const updatedFm = updateFields(split.fmText, fieldUpdates);
     next = joinFrontmatter(updatedFm, req.body, split);
   }
