@@ -30,11 +30,39 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, SaveConflict, useDoc, useMemories } from "../api.ts";
-import { wikiLinkPlugin, WikiLinkContext } from "../wikilink.tsx";
-import { MEMORY_TYPES, type FsEvent, type MemoryDoc, type MemoryType } from "../../shared/types.ts";
+import { api, SaveConflict, useDoc, useMemories, useWikiDoc, useWikiPages } from "../api.ts";
+import { wikiLinkPlugin, WikiLinkContext, resolveMemory, resolveWikiPage, type WikiLinkResolution } from "../wikilink.tsx";
+import {
+  MEMORY_TYPES,
+  type FsEvent,
+  type HistoryEntry,
+  type MemoryDoc,
+  type MemoryType,
+  type WikiPageDoc,
+  type WikiPageSummary,
+} from "../../shared/types.ts";
 
 type SaveStatus = "saved" | "dirty" | "saving" | "conflict";
+
+/** Info handed to the App-level undo toast on delete. */
+export type DeletedInfo =
+  | { kind: "memory"; slug: string; file: string; name: string }
+  | { kind: "wiki"; slug: string; subject: string; file: string; name: string };
+
+/** A selection whose route file is a wiki path: "wiki/<subject>/<file>" or "wiki/SCHEMA.md". */
+export function parseWikiFile(file: string): { subject: string; file: string } | null {
+  if (!file.startsWith("wiki/")) return null;
+  const rest = file.slice("wiki/".length);
+  if (rest === "SCHEMA.md") return { subject: "", file: "SCHEMA.md" };
+  const i = rest.indexOf("/");
+  if (i === -1) return null;
+  return { subject: rest.slice(0, i), file: rest.slice(i + 1) };
+}
+
+/** Build the route file for a wiki selection. */
+export function wikiRouteFile(subject: string, file: string): string {
+  return subject === "" ? `wiki/${file}` : `wiki/${subject}/${file}`;
+}
 
 const CODE_LANGUAGES: Record<string, string> = {
   "": "text",
@@ -77,9 +105,7 @@ const CODE_LANGUAGES: Record<string, string> = {
 // Shared save engine (fields + body, debounce, conflicts)
 // ============================================================
 
-interface SaveEngineOptions {
-  slug: string;
-  file: string;
+interface SaveEngineOptions<Doc extends { mtimeMs: number; hash: string }> {
   initialMtimeMs: number;
   initialHash: string;
   /** Return the current payload to persist. */
@@ -89,20 +115,25 @@ interface SaveEngineOptions {
   /** Mark the exact payload that was persisted as the saved baseline. */
   commitBaseline: (sent: BuiltRequest) => void;
   /** Apply a fresh doc from disk (conflict resolution / external change). */
-  applyDoc: (doc: MemoryDoc) => void;
+  applyDoc: (doc: Doc) => void;
+  /** Persist the payload; must throw SaveConflict on 409. */
+  save: (sent: BuiltRequest, base: { baseMtimeMs: number; baseHash: string }) => Promise<{ mtimeMs: number; hash: string }>;
+  /** Re-read the current doc from disk (for external-change / conflict refresh). */
+  fetchFresh: () => Promise<Doc | null>;
+  /** Invalidate any list queries affected by a save. */
+  invalidate: () => void;
 }
 
 interface BuiltRequest {
   body: string;
-  fields?: { name?: string; description?: string; type?: MemoryType };
+  fields?: { name?: string; description?: string; type?: MemoryType; title?: string; source?: string };
   raw?: string;
 }
 
-function useSaveEngine(opts: SaveEngineOptions) {
-  const qc = useQueryClient();
+function useSaveEngine<Doc extends { mtimeMs: number; hash: string }>(opts: SaveEngineOptions<Doc>) {
   const [status, setStatus] = useState<SaveStatus>("saved");
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<MemoryDoc | null>(null);
+  const [conflict, setConflict] = useState<Doc | null>(null);
   const mtimeRef = useRef(opts.initialMtimeMs);
   const hashRef = useRef(opts.initialHash);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -110,11 +141,6 @@ function useSaveEngine(opts: SaveEngineOptions) {
   const rerunRef = useRef(false); // a save was requested while one was in flight
   const optsRef = useRef(opts);
   optsRef.current = opts;
-
-  const invalidateLists = useCallback(() => {
-    void qc.invalidateQueries({ queryKey: ["memories", optsRef.current.slug] });
-    void qc.invalidateQueries({ queryKey: ["projects"] });
-  }, [qc]);
 
   const saveNow = useCallback(async (force = false) => {
     const o = optsRef.current;
@@ -138,11 +164,7 @@ function useSaveEngine(opts: SaveEngineOptions) {
     setStatus("saving");
     setError(null);
     try {
-      const result = await api.save(o.slug, o.file, {
-        ...sent,
-        baseMtimeMs: mtimeRef.current,
-        baseHash: hashRef.current,
-      });
+      const result = await o.save(sent, { baseMtimeMs: mtimeRef.current, baseHash: hashRef.current });
       mtimeRef.current = result.mtimeMs;
       hashRef.current = result.hash;
       o.commitBaseline(sent);
@@ -154,10 +176,10 @@ function useSaveEngine(opts: SaveEngineOptions) {
       } else {
         setStatus("saved");
       }
-      invalidateLists();
+      o.invalidate();
     } catch (err) {
       if (err instanceof SaveConflict) {
-        setConflict(err.current);
+        setConflict(err.current as unknown as Doc);
         setStatus("conflict");
       } else {
         setStatus("dirty");
@@ -166,7 +188,7 @@ function useSaveEngine(opts: SaveEngineOptions) {
     } finally {
       inFlightRef.current = false;
     }
-  }, [invalidateLists]);
+  }, []);
 
   const schedule = useCallback(() => {
     setStatus((s) => (s === "conflict" ? s : "dirty"));
@@ -220,23 +242,23 @@ function useSaveEngine(opts: SaveEngineOptions) {
   const onExternalChange = useCallback(
     async (eventMtimeMs: number | null) => {
       if (eventMtimeMs !== null && Math.abs(eventMtimeMs - mtimeRef.current) < 0.001) return; // our own write
-      const fresh = await api.doc(optsRef.current.slug, optsRef.current.file).catch(() => null);
+      const fresh = await optsRef.current.fetchFresh().catch(() => null);
       if (!fresh || fresh.hash === hashRef.current) return; // content unchanged
       if (!optsRef.current.isDirty() && !timerRef.current) {
         mtimeRef.current = fresh.mtimeMs;
         hashRef.current = fresh.hash;
         optsRef.current.applyDoc(fresh);
-        invalidateLists();
+        optsRef.current.invalidate();
       } else {
         setConflict(fresh);
         setStatus("conflict");
       }
     },
-    [invalidateLists],
+    [],
   );
 
   /** Adopt a fresh doc as the new saved baseline (used by the raw⇆rich toggle). */
-  const adoptDoc = useCallback((fresh: MemoryDoc) => {
+  const adoptDoc = useCallback((fresh: Doc) => {
     mtimeRef.current = fresh.mtimeMs;
     hashRef.current = fresh.hash;
     optsRef.current.applyDoc(fresh);
@@ -263,18 +285,15 @@ function SaveDot({ status }: { status: SaveStatus }) {
 }
 
 function ConflictBanner({
-  conflict,
   onResolve,
 }: {
-  conflict: MemoryDoc;
   onResolve: (choice: "theirs" | "mine") => void;
 }) {
-  void conflict;
   return (
     <div className="banner error">
       <TriangleAlert size={15} />
       <span className="grow">
-        This file changed on disk — probably a Claude session writing memory.
+        This file changed on disk — probably a Claude session writing it.
       </span>
       <button className="btn-ghost" onClick={() => onResolve("theirs")}>
         Load theirs
@@ -287,24 +306,25 @@ function ConflictBanner({
 }
 
 function HistorySheet({
-  slug,
-  file,
+  cacheKey,
+  list,
+  read,
+  restore,
   onClose,
   onRestored,
 }: {
-  slug: string;
-  file: string;
+  cacheKey: (string | null)[];
+  list: () => Promise<HistoryEntry[]>;
+  read: (id: string) => Promise<{ content: string }>;
+  restore: (id: string) => Promise<unknown>;
   onClose: () => void;
   onRestored: () => void;
 }) {
-  const { data: entries } = useQuery({
-    queryKey: ["history", slug, file],
-    queryFn: () => api.history(slug, file),
-  });
+  const { data: entries } = useQuery({ queryKey: ["history", ...cacheKey], queryFn: list });
   const [selected, setSelected] = useState<string | null>(null);
   const { data: version } = useQuery({
-    queryKey: ["history-version", slug, file, selected],
-    queryFn: () => api.historyVersion(slug, file, selected!),
+    queryKey: ["history-version", ...cacheKey, selected],
+    queryFn: () => read(selected!),
     enabled: selected !== null,
   });
   const qc = useQueryClient();
@@ -344,8 +364,8 @@ function HistorySheet({
             <button
               className="btn-primary"
               onClick={async () => {
-                await api.restore(slug, file, selected);
-                await qc.invalidateQueries({ queryKey: ["history", slug, file] });
+                await restore(selected);
+                await qc.invalidateQueries({ queryKey: ["history", ...cacheKey] });
                 onRestored();
               }}
             >
@@ -364,7 +384,7 @@ function MetaRow({
   onDelete,
   onHistory,
 }: {
-  doc: MemoryDoc;
+  doc: { file: string; extraFields: Record<string, string> };
   children?: ReactNode;
   onDelete?: () => void;
   onHistory: () => void;
@@ -432,7 +452,7 @@ function FactEditor({
   doc: MemoryDoc;
   navigate: (slug: string, file: string) => void;
   fsEvent: FsEvent | null;
-  onDeleted: (info: { slug: string; file: string; name: string }) => void;
+  onDeleted: (info: DeletedInfo) => void;
 }) {
   const { slug, file } = doc;
   const qc = useQueryClient();
@@ -472,11 +492,15 @@ function FactEditor({
   const currentBody = () =>
     editorRef.current?.getMarkdown() ?? lastMarkdown.current ?? baseline.current.body;
 
-  const engine = useSaveEngine({
-    slug,
-    file,
+  const engine = useSaveEngine<MemoryDoc>({
     initialMtimeMs: doc.mtimeMs,
     initialHash: doc.hash,
+    save: (sent, base) => api.save(slug, file, { ...sent, ...base }),
+    fetchFresh: () => api.doc(slug, file),
+    invalidate: () => {
+      void qc.invalidateQueries({ queryKey: ["memories", slug] });
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+    },
     buildRequest: () => {
       const s = stateRef.current;
       if (s.rawMode) return { body: "", raw: s.rawText };
@@ -547,8 +571,18 @@ function FactEditor({
 
   const summary = memories?.find((m) => m.file === file);
 
-  const wikiCtx = useMemo(
-    () => ({ memories: memories ?? [], navigate, slug }),
+  const wikiCtx = useMemo<WikiLinkResolution>(
+    () => ({
+      kind: "memory",
+      resolve: (target) => {
+        const m = resolveMemory(target, memories ?? []);
+        return m ? { title: m.name, desc: m.description || m.file } : null;
+      },
+      open: (target) => {
+        const m = resolveMemory(target, memories ?? []);
+        if (m) navigate(slug, m.file);
+      },
+    }),
     [memories, navigate, slug],
   );
 
@@ -610,12 +644,12 @@ function FactEditor({
     void qc.invalidateQueries({ queryKey: ["memories", slug] });
     void qc.invalidateQueries({ queryKey: ["projects"] });
     navigate(slug, "");
-    onDeleted({ slug, file, name: label }); // App shows an undo toast
+    onDeleted({ kind: "memory", slug, file, name: label }); // App shows an undo toast
   };
 
   return (
     <div className="editorpane">
-      {engine.conflict && <ConflictBanner conflict={engine.conflict} onResolve={(c) => void engine.resolveConflict(c)} />}
+      {engine.conflict && <ConflictBanner onResolve={(c) => void engine.resolveConflict(c)} />}
       {engine.error && (
         <div className="banner error">
           <TriangleAlert size={15} />
@@ -737,8 +771,10 @@ function FactEditor({
 
       {historyOpen && (
         <HistorySheet
-          slug={slug}
-          file={file}
+          cacheKey={[slug, file]}
+          list={() => api.history(slug, file)}
+          read={(id) => api.historyVersion(slug, file, id)}
+          restore={(id) => api.restore(slug, file, id)}
           onClose={() => setHistoryOpen(false)}
           onRestored={() => {
             void engine.onExternalChange(null);
@@ -770,17 +806,22 @@ function FactEditor({
 
 function IndexEditor({ doc, fsEvent }: { doc: MemoryDoc; fsEvent: FsEvent | null }) {
   const { slug, file } = doc;
+  const qc = useQueryClient();
   const [text, setText] = useState(doc.raw);
   const [historyOpen, setHistoryOpen] = useState(false);
   const baseline = useRef(doc.raw);
   const stateRef = useRef(text);
   stateRef.current = text;
 
-  const engine = useSaveEngine({
-    slug,
-    file,
+  const engine = useSaveEngine<MemoryDoc>({
     initialMtimeMs: doc.mtimeMs,
     initialHash: doc.hash,
+    save: (sent, base) => api.save(slug, file, { ...sent, ...base }),
+    fetchFresh: () => api.doc(slug, file),
+    invalidate: () => {
+      void qc.invalidateQueries({ queryKey: ["memories", slug] });
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+    },
     buildRequest: () => ({ body: "", raw: stateRef.current }),
     isDirty: () => stateRef.current !== baseline.current,
     commitBaseline: (sent) => {
@@ -804,7 +845,7 @@ function IndexEditor({ doc, fsEvent }: { doc: MemoryDoc; fsEvent: FsEvent | null
 
   return (
     <div className="editorpane">
-      {engine.conflict && <ConflictBanner conflict={engine.conflict} onResolve={(c) => void engine.resolveConflict(c)} />}
+      {engine.conflict && <ConflictBanner onResolve={(c) => void engine.resolveConflict(c)} />}
       {engine.error && (
         <div className="banner error">
           <TriangleAlert size={15} />
@@ -845,8 +886,10 @@ function IndexEditor({ doc, fsEvent }: { doc: MemoryDoc; fsEvent: FsEvent | null
       </div>
       {historyOpen && (
         <HistorySheet
-          slug={slug}
-          file={file}
+          cacheKey={[slug, file]}
+          list={() => api.history(slug, file)}
+          read={(id) => api.historyVersion(slug, file, id)}
+          restore={(id) => api.restore(slug, file, id)}
           onClose={() => setHistoryOpen(false)}
           onRestored={() => {
             void engine.onExternalChange(null);
@@ -862,8 +905,58 @@ function IndexEditor({ doc, fsEvent }: { doc: MemoryDoc; fsEvent: FsEvent | null
 }
 
 // ============================================================
-// Pane wrapper
+// Panes
 // ============================================================
+
+function LoadingDoc() {
+  return (
+    <div className="editorpane">
+      <div className="doc-scroll">
+        <div className="doc">
+          <div className="skeleton" style={{ height: 34, width: "55%", marginBottom: 14 }} />
+          <div className="skeleton" style={{ height: 16, width: "85%", marginBottom: 8 }} />
+          <div className="skeleton" style={{ height: 16, width: "70%", marginBottom: 26 }} />
+          <div className="skeleton" style={{ height: 220 }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LoadError({ what, error }: { what: string; error: unknown }) {
+  return (
+    <div className="editorpane">
+      <div className="empty-state">
+        <TriangleAlert size={30} strokeWidth={1.4} />
+        <div className="hint">Couldn’t load {what}: {String(error)}</div>
+      </div>
+    </div>
+  );
+}
+
+function MemoryPane({
+  slug,
+  file,
+  fsEvent,
+  navigate,
+  onDeleted,
+}: {
+  slug: string;
+  file: string;
+  fsEvent: FsEvent | null;
+  navigate: (slug: string, file: string) => void;
+  onDeleted: (info: DeletedInfo) => void;
+}) {
+  const { data: doc, isLoading, error } = useDoc(slug, file);
+  if (error) return <LoadError what={file} error={error} />;
+  if (isLoading || !doc) return <LoadingDoc />;
+  const key = `${slug}/${file}`;
+  return doc.isIndex ? (
+    <IndexEditor key={key} doc={doc} fsEvent={fsEvent} />
+  ) : (
+    <FactEditor key={key} doc={doc} fsEvent={fsEvent} navigate={navigate} onDeleted={onDeleted} />
+  );
+}
 
 export function EditorPane({
   slug,
@@ -876,17 +969,15 @@ export function EditorPane({
   file: string | null;
   fsEvent: FsEvent | null;
   navigate: (slug: string, file: string) => void;
-  onDeleted: (info: { slug: string; file: string; name: string }) => void;
+  onDeleted: (info: DeletedInfo) => void;
 }) {
-  const { data: doc, isLoading, error } = useDoc(slug, file && file !== "" ? file : null);
-
   if (!slug || !file) {
     return (
       <div className="editorpane">
         <div className="empty-state">
           <Sparkles size={34} strokeWidth={1.2} />
           <div className="hint">
-            Select a memory to read or edit it.
+            Select a memory or wiki page to read or edit it.
             <br />
             Press <kbd>⌘K</kbd> to search across every project.
           </div>
@@ -895,36 +986,369 @@ export function EditorPane({
     );
   }
 
-  if (error) {
+  const wikiSel = parseWikiFile(file);
+  if (wikiSel) {
     return (
-      <div className="editorpane">
-        <div className="empty-state">
-          <TriangleAlert size={30} strokeWidth={1.4} />
-          <div className="hint">Couldn’t load {file}: {String(error)}</div>
-        </div>
-      </div>
+      <WikiPane
+        slug={slug}
+        subject={wikiSel.subject}
+        file={wikiSel.file}
+        fsEvent={fsEvent}
+        navigate={navigate}
+        onDeleted={onDeleted}
+      />
     );
   }
+  return <MemoryPane slug={slug} file={file} fsEvent={fsEvent} navigate={navigate} onDeleted={onDeleted} />;
+}
 
-  if (isLoading || !doc) {
-    return (
-      <div className="editorpane">
-        <div className="doc-scroll">
-          <div className="doc">
-            <div className="skeleton" style={{ height: 34, width: "55%", marginBottom: 14 }} />
-            <div className="skeleton" style={{ height: 16, width: "85%", marginBottom: 8 }} />
-            <div className="skeleton" style={{ height: 16, width: "70%", marginBottom: 26 }} />
-            <div className="skeleton" style={{ height: 220 }} />
+// ============================================================
+// Wiki pane
+// ============================================================
+
+const todayISO = () => new Date().toISOString().slice(0, 10);
+
+function wikiPlugins() {
+  return [
+    headingsPlugin(),
+    listsPlugin(),
+    quotePlugin(),
+    thematicBreakPlugin(),
+    linkPlugin(),
+    linkDialogPlugin(),
+    tablePlugin(),
+    codeBlockPlugin({ defaultCodeBlockLanguage: "" }),
+    codeMirrorPlugin({ codeBlockLanguages: CODE_LANGUAGES }),
+    wikiLinkPlugin(),
+    markdownShortcutPlugin(),
+    toolbarPlugin({
+      toolbarContents: () => (
+        <>
+          <UndoRedo />
+          <BoldItalicUnderlineToggles />
+          <CodeToggle />
+          <ListsToggle />
+          <CreateLink />
+          <InsertTable />
+          <InsertThematicBreak />
+        </>
+      ),
+    }),
+  ];
+}
+
+function WikiPageEditor({
+  doc,
+  pages,
+  fsEvent,
+  navigate,
+  onDeleted,
+}: {
+  doc: WikiPageDoc;
+  pages: WikiPageSummary[];
+  fsEvent: FsEvent | null;
+  navigate: (slug: string, file: string) => void;
+  onDeleted: (info: DeletedInfo) => void;
+}) {
+  const { slug, subject, file } = doc;
+  const qc = useQueryClient();
+  const editorRef = useRef<MDXEditorMethods>(null);
+  const lastMarkdown = useRef<string | null>(null);
+  const [title, setTitle] = useState(doc.fields.title ?? "");
+  const [source, setSource] = useState(doc.fields.source ?? "");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [bodyFont, setBodyFont] = useState<"serif" | "sans">(
+    () => (localStorage.getItem("cmm-bodyfont") as "serif" | "sans") ?? "serif",
+  );
+  const editorSeed = useRef(doc.body);
+  const [editorKey, setEditorKey] = useState(0);
+
+  const baseline = useRef({ body: doc.body, title: doc.fields.title ?? "", source: doc.fields.source ?? "" });
+  const stateRef = useRef({ title, source });
+  stateRef.current = { title, source };
+  const currentBody = () => editorRef.current?.getMarkdown() ?? lastMarkdown.current ?? baseline.current.body;
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["wiki", slug] });
+    void qc.invalidateQueries({ queryKey: ["wiki-pages", slug, subject] });
+  };
+
+  const engine = useSaveEngine<WikiPageDoc>({
+    initialMtimeMs: doc.mtimeMs,
+    initialHash: doc.hash,
+    save: (sent, base) =>
+      api.wikiSave(slug, subject, file, {
+        body: sent.body,
+        fields: { title: sent.fields?.title, source: sent.fields?.source },
+        today: todayISO(),
+        ...base,
+      }),
+    fetchFresh: () => api.wikiDoc(slug, subject, file),
+    invalidate,
+    buildRequest: () => ({
+      body: currentBody(),
+      fields: { title: stateRef.current.title, source: stateRef.current.source },
+    }),
+    isDirty: () =>
+      currentBody() !== baseline.current.body ||
+      stateRef.current.title !== baseline.current.title ||
+      stateRef.current.source !== baseline.current.source,
+    commitBaseline: (sent) => {
+      baseline.current = {
+        body: sent.body,
+        title: sent.fields?.title ?? baseline.current.title,
+        source: sent.fields?.source ?? baseline.current.source,
+      };
+    },
+    applyDoc: (fresh) => {
+      setTitle(fresh.fields.title ?? "");
+      setSource(fresh.fields.source ?? "");
+      baseline.current = { body: fresh.body, title: fresh.fields.title ?? "", source: fresh.fields.source ?? "" };
+      lastMarkdown.current = fresh.body;
+      editorSeed.current = fresh.body;
+      setEditorKey((k) => k + 1);
+    },
+  });
+
+  const lastHandled = useRef<FsEvent | null>(null);
+  useEffect(() => {
+    if (!fsEvent || fsEvent === lastHandled.current) return;
+    // fsEvent only fires for memory/*.md; wiki changes aren't watched, so this
+    // is a no-op guard kept for symmetry.
+    lastHandled.current = fsEvent;
+  }, [fsEvent]);
+
+  const wikiCtx = useMemo<WikiLinkResolution>(
+    () => ({
+      kind: `${subject} page`,
+      resolve: (target) => {
+        const p = resolveWikiPage(target, pages);
+        return p ? { title: p.title, desc: p.pageSlug } : null;
+      },
+      open: (target) => {
+        const p = resolveWikiPage(target, pages);
+        if (p) navigate(slug, wikiRouteFile(subject, p.file));
+      },
+    }),
+    [pages, subject, slug, navigate],
+  );
+
+  const plugins = useMemo(() => wikiPlugins(), []);
+
+  const toggleBodyFont = () => {
+    const next = bodyFont === "serif" ? "sans" : "serif";
+    setBodyFont(next);
+    localStorage.setItem("cmm-bodyfont", next);
+  };
+
+  const doDelete = async () => {
+    const label = title || file;
+    await api.wikiDelete(slug, subject, file);
+    invalidate();
+    navigate(slug, "");
+    onDeleted({ kind: "wiki", slug, subject, file, name: label });
+  };
+
+  return (
+    <div className="editorpane">
+      {engine.conflict && <ConflictBanner onResolve={(c) => void engine.resolveConflict(c)} />}
+      {engine.error && (
+        <div className="banner error">
+          <TriangleAlert size={15} />
+          <span className="grow">Save failed: {engine.error}</span>
+        </div>
+      )}
+      <div className="doc-scroll">
+        <div className="doc" data-bodyfont={bodyFont}>
+          <input
+            className="doc-name"
+            value={title}
+            placeholder="Untitled page"
+            onChange={(e) => {
+              setTitle(e.target.value);
+              engine.schedule();
+            }}
+          />
+          <div className="wiki-subtag">
+            <span className="wiki-badge">{subject}</span>
+            <span className="wiki-slug">{doc.fields.pageSlug}</span>
+            {doc.fields.updated && <span className="wiki-updated">updated {doc.fields.updated}</span>}
           </div>
+          <input
+            className="doc-desc"
+            value={source}
+            placeholder="source — how this page was produced"
+            onChange={(e) => {
+              setSource(e.target.value);
+              engine.schedule();
+            }}
+          />
+          <MetaRow doc={doc} onDelete={doDelete} onHistory={() => setHistoryOpen((v) => !v)} />
+          <WikiLinkContext.Provider value={wikiCtx}>
+            <MDXEditor
+              key={editorKey}
+              ref={editorRef}
+              markdown={editorSeed.current}
+              plugins={plugins}
+              contentEditableClassName="cmm-content"
+              onChange={(md, isNormalize) => {
+                lastMarkdown.current = md;
+                if (isNormalize) baseline.current.body = md;
+                else engine.schedule();
+              }}
+              toMarkdownOptions={{ bullet: "-", emphasis: "*", listItemIndent: "one", rule: "-" }}
+              suppressHtmlProcessing
+            />
+          </WikiLinkContext.Provider>
         </div>
       </div>
-    );
-  }
+      {historyOpen && (
+        <HistorySheet
+          cacheKey={[slug, "wiki", subject, file]}
+          list={() => api.wikiHistory(slug, subject, file)}
+          read={(id) => api.wikiHistoryVersion(slug, subject, file, id)}
+          restore={(id) => api.wikiRestore(slug, subject, file, id)}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={() => {
+            void engine.onExternalChange(null);
+            setHistoryOpen(false);
+          }}
+        />
+      )}
+      <div className="statusbar">
+        <SaveDot status={engine.status} />
+        <span className="grow" />
+        <button className="metabtn" onClick={toggleBodyFont}>
+          {bodyFont === "serif" ? "Aa serif" : "Aa sans"}
+        </button>
+      </div>
+    </div>
+  );
+}
 
-  const key = `${slug}/${file}`;
-  return doc.isIndex ? (
-    <IndexEditor key={key} doc={doc} fsEvent={fsEvent} />
+function WikiSourceEditor({ doc, navigate, onDeleted }: {
+  doc: WikiPageDoc;
+  navigate: (slug: string, file: string) => void;
+  onDeleted: (info: DeletedInfo) => void;
+}) {
+  const { slug, subject, file } = doc;
+  const qc = useQueryClient();
+  const [text, setText] = useState(doc.raw);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const baseline = useRef(doc.raw);
+  const stateRef = useRef(text);
+  stateRef.current = text;
+  const isSchema = subject === "" && file === "SCHEMA.md";
+
+  const invalidate = () => {
+    void qc.invalidateQueries({ queryKey: ["wiki", slug] });
+    void qc.invalidateQueries({ queryKey: ["wiki-pages", slug, subject] });
+  };
+
+  const engine = useSaveEngine<WikiPageDoc>({
+    initialMtimeMs: doc.mtimeMs,
+    initialHash: doc.hash,
+    save: (sent, base) => api.wikiSave(slug, subject, file, { body: "", raw: sent.raw, ...base }),
+    fetchFresh: () => api.wikiDoc(slug, subject, file),
+    invalidate,
+    buildRequest: () => ({ body: "", raw: stateRef.current }),
+    isDirty: () => stateRef.current !== baseline.current,
+    commitBaseline: (sent) => {
+      baseline.current = sent.raw ?? baseline.current;
+    },
+    applyDoc: (fresh) => {
+      setText(fresh.raw);
+      baseline.current = fresh.raw;
+    },
+  });
+
+  const label = isSchema ? "Wiki schema (SCHEMA.md)" : `${subject} — index`;
+  return (
+    <div className="editorpane">
+      {engine.conflict && <ConflictBanner onResolve={(c) => void engine.resolveConflict(c)} />}
+      {engine.error && (
+        <div className="banner error">
+          <TriangleAlert size={15} />
+          <span className="grow">Save failed: {engine.error}</span>
+        </div>
+      )}
+      <div className="doc-scroll">
+        <div className="doc">
+          <div className="doc-name" style={{ marginBottom: 2 }}>{label}</div>
+          <MetaRow
+            doc={doc}
+            onDelete={isSchema || file === "index.md" ? undefined : () => {
+              void (async () => {
+                await api.wikiDelete(slug, subject, file);
+                invalidate();
+                navigate(slug, "");
+                onDeleted({ kind: "wiki", slug, subject, file, name: file });
+              })();
+            }}
+            onHistory={() => setHistoryOpen((v) => !v)}
+          />
+          <p style={{ fontSize: 12.5, color: "var(--ink-3)", margin: "8px 0 4px" }}>
+            {isSchema
+              ? "Conventions for the subject wikis. Edited as plain text so the hand-written structure is preserved exactly."
+              : "The subject catalog. Edited as plain text — hand-written structure is preserved exactly."}
+          </p>
+          <textarea
+            value={text}
+            spellCheck={false}
+            onChange={(e) => {
+              setText(e.target.value);
+              engine.schedule();
+            }}
+            style={{
+              width: "100%", minHeight: "62vh", border: "none", background: "none", resize: "vertical",
+              fontFamily: "var(--font-mono)", fontSize: 12.5, lineHeight: 1.65, color: "var(--ink)", padding: "10px 0",
+            }}
+          />
+        </div>
+      </div>
+      {historyOpen && (
+        <HistorySheet
+          cacheKey={[slug, "wiki", subject, file]}
+          list={() => api.wikiHistory(slug, subject, file)}
+          read={(id) => api.wikiHistoryVersion(slug, subject, file, id)}
+          restore={(id) => api.wikiRestore(slug, subject, file, id)}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={() => {
+            void engine.onExternalChange(null);
+            setHistoryOpen(false);
+          }}
+        />
+      )}
+      <div className="statusbar">
+        <SaveDot status={engine.status} />
+      </div>
+    </div>
+  );
+}
+
+function WikiPane({
+  slug,
+  subject,
+  file,
+  fsEvent,
+  navigate,
+  onDeleted,
+}: {
+  slug: string;
+  subject: string;
+  file: string;
+  fsEvent: FsEvent | null;
+  navigate: (slug: string, file: string) => void;
+  onDeleted: (info: DeletedInfo) => void;
+}) {
+  const { data: doc, isLoading, error } = useWikiDoc(slug, subject, file);
+  const { data: pages } = useWikiPages(slug, subject === "" ? null : subject);
+  if (error) return <LoadError what={file} error={error} />;
+  if (isLoading || !doc) return <LoadingDoc />;
+  const key = `${slug}/wiki/${subject}/${file}`;
+  return doc.isSource ? (
+    <WikiSourceEditor key={key} doc={doc} navigate={navigate} onDeleted={onDeleted} />
   ) : (
-    <FactEditor key={key} doc={doc} fsEvent={fsEvent} navigate={navigate} onDeleted={onDeleted} />
+    <WikiPageEditor key={key} doc={doc} pages={pages ?? []} fsEvent={fsEvent} navigate={navigate} onDeleted={onDeleted} />
   );
 }

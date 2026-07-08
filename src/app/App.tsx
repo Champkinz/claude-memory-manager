@@ -4,10 +4,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { api, useFsEvents } from "./api.ts";
 import { CommandPalette } from "./components/CommandPalette.tsx";
-import { EditorPane } from "./components/EditorPane.tsx";
+import { EditorPane, type DeletedInfo } from "./components/EditorPane.tsx";
 import { MemoryList } from "./components/MemoryList.tsx";
 import { ProjectRail } from "./components/ProjectRail.tsx";
 import { NewMemoryDialog } from "./components/NewMemoryDialog.tsx";
+import { NewWikiDialog } from "./components/NewWikiDialog.tsx";
 import type { FsEvent } from "../shared/types.ts";
 
 /** #/<slug>/<file> hash routing — survives refresh, enables deep links. */
@@ -23,8 +24,9 @@ export function App() {
   const [route, setRoute] = useState(parseHash);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [newWiki, setNewWiki] = useState<{ subject?: string } | null>(null);
   const [fsEvent, setFsEvent] = useState<FsEvent | null>(null);
-  const [deleted, setDeleted] = useState<{ slug: string; file: string; name: string } | null>(null);
+  const [deleted, setDeleted] = useState<DeletedInfo | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const qc = useQueryClient();
   const [theme, setTheme] = useState<"light" | "dark">(
@@ -37,7 +39,7 @@ export function App() {
     setRoute({ slug, file: file || null });
   }, []);
 
-  const showUndo = useCallback((info: { slug: string; file: string; name: string }) => {
+  const showUndo = useCallback((info: DeletedInfo) => {
     setDeleted(info);
     if (undoTimer.current) clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => setDeleted(null), 9000);
@@ -45,13 +47,19 @@ export function App() {
 
   const undoDelete = useCallback(async () => {
     if (!deleted) return;
-    const { slug, file } = deleted;
     setDeleted(null);
     if (undoTimer.current) clearTimeout(undoTimer.current);
-    await api.undoDelete(slug, file).catch(() => {});
-    await qc.invalidateQueries({ queryKey: ["memories", slug] });
-    await qc.invalidateQueries({ queryKey: ["projects"] });
-    navigate(slug, file);
+    if (deleted.kind === "wiki") {
+      await api.wikiUndoDelete(deleted.slug, deleted.subject, deleted.file).catch(() => {});
+      await qc.invalidateQueries({ queryKey: ["wiki", deleted.slug] });
+      await qc.invalidateQueries({ queryKey: ["wiki-pages", deleted.slug, deleted.subject] });
+      navigate(deleted.slug, `wiki/${deleted.subject}/${deleted.file}`);
+    } else {
+      await api.undoDelete(deleted.slug, deleted.file).catch(() => {});
+      await qc.invalidateQueries({ queryKey: ["memories", deleted.slug] });
+      await qc.invalidateQueries({ queryKey: ["projects"] });
+      navigate(deleted.slug, deleted.file);
+    }
   }, [deleted, qc, navigate]);
 
   useEffect(() => {
@@ -128,6 +136,7 @@ export function App() {
                 slug={route.slug}
                 activeFile={route.file}
                 onSelect={(file) => navigate(route.slug!, file)}
+                onNewWiki={(subject) => setNewWiki({ subject })}
               />
             ) : (
               <div className="listpane">
@@ -159,6 +168,18 @@ export function App() {
           onCreated={(slug, file) => {
             setNewOpen(false);
             navigate(slug, file);
+          }}
+        />
+      )}
+
+      {newWiki && (
+        <NewWikiDialog
+          defaultSlug={route.slug}
+          defaultSubject={newWiki.subject}
+          onClose={() => setNewWiki(null)}
+          onCreated={(slug, routeFile) => {
+            setNewWiki(null);
+            navigate(slug, routeFile);
           }}
         />
       )}

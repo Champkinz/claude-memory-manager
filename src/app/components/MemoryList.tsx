@@ -1,7 +1,8 @@
-import { BookMarked, FileWarning } from "lucide-react";
+import { BookMarked, BookOpen, ChevronDown, ChevronRight, FileText, FileWarning, Plus, ScrollText } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useMemories, useProjects } from "../api.ts";
+import { useMemories, useProjects, useWiki, useWikiPages } from "../api.ts";
 import { MEMORY_TYPES, type MemoryType } from "../../shared/types.ts";
+import { wikiRouteFile } from "./EditorPane.tsx";
 
 function timeAgo(ms: number): string {
   const diff = Date.now() - ms;
@@ -17,14 +18,113 @@ function timeAgo(ms: number): string {
   return `${Math.floor(mo / 12)}y ago`;
 }
 
-export function MemoryList({
+function WikiSubjectGroup({
+  slug,
+  subject,
+  pageCount,
+  activeFile,
+  onSelect,
+  onNewWiki,
+}: {
+  slug: string;
+  subject: string;
+  pageCount: number;
+  activeFile: string | null;
+  onSelect: (file: string) => void;
+  onNewWiki: (subject: string) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const { data: pages } = useWikiPages(slug, open ? subject : null);
+  return (
+    <div className="wiki-group">
+      <button className="wiki-group-head" onClick={() => setOpen((v) => !v)}>
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <BookOpen size={13} />
+        <span className="name">{subject}</span>
+        <span className="count">{pageCount}</span>
+      </button>
+      {open &&
+        pages?.map((p) => {
+          const routeFile = wikiRouteFile(subject, p.file);
+          return (
+            <button
+              key={p.file}
+              className={`wiki-page${routeFile === activeFile ? " active" : ""}`}
+              onClick={() => onSelect(routeFile)}
+            >
+              <FileText size={12} />
+              <span className="t">{p.title}</span>
+              {p.isIndex && <span className="idx">index</span>}
+            </button>
+          );
+        })}
+      {open && (
+        <button className="wiki-add" onClick={() => onNewWiki(subject)}>
+          <Plus size={12} /> page
+        </button>
+      )}
+    </div>
+  );
+}
+
+function WikiSection({
   slug,
   activeFile,
   onSelect,
+  onNewWiki,
 }: {
   slug: string;
   activeFile: string | null;
   onSelect: (file: string) => void;
+  onNewWiki: (subject?: string) => void;
+}) {
+  const { data: wiki } = useWiki(slug);
+  const hasAny = wiki && (wiki.hasSchema || wiki.subjects.length > 0);
+  return (
+    <div className="wiki-section">
+      <div className="section-label">
+        <ScrollText size={12} />
+        <span>Wikis</span>
+        <span className="grow" />
+        <button className="wiki-new" onClick={() => onNewWiki()} title="New wiki page">
+          <Plus size={13} />
+        </button>
+      </div>
+      {!hasAny && <div className="wiki-empty">No subject wikis yet.</div>}
+      {wiki?.hasSchema && (
+        <button
+          className={`wiki-page schema${activeFile === "wiki/SCHEMA.md" ? " active" : ""}`}
+          onClick={() => onSelect("wiki/SCHEMA.md")}
+        >
+          <BookMarked size={12} />
+          <span className="t">SCHEMA.md</span>
+        </button>
+      )}
+      {wiki?.subjects.map((s) => (
+        <WikiSubjectGroup
+          key={s.subject}
+          slug={slug}
+          subject={s.subject}
+          pageCount={s.pageCount}
+          activeFile={activeFile}
+          onSelect={onSelect}
+          onNewWiki={onNewWiki}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function MemoryList({
+  slug,
+  activeFile,
+  onSelect,
+  onNewWiki,
+}: {
+  slug: string;
+  activeFile: string | null;
+  onSelect: (file: string) => void;
+  onNewWiki: (subject?: string) => void;
 }) {
   const { data: memories, isLoading } = useMemories(slug);
   const { data: projects } = useProjects();
@@ -131,13 +231,15 @@ export function MemoryList({
         ))}
 
         {memories && visible.length === 0 && !isLoading && (
-          <div className="empty-state" style={{ height: "auto", padding: 32 }}>
+          <div className="empty-state" style={{ height: "auto", padding: 24 }}>
             <FileWarning size={26} strokeWidth={1.5} />
             <div className="hint">
               {memories.length === 0 ? "No memories in this project yet" : "Nothing matches the filters"}
             </div>
           </div>
         )}
+
+        <WikiSection slug={slug} activeFile={activeFile} onSelect={onSelect} onNewWiki={onNewWiki} />
       </div>
     </div>
   );

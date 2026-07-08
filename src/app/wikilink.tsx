@@ -34,28 +34,50 @@ import {
   type Spread,
 } from "lexical";
 import { createContext, useContext, useState, type JSX } from "react";
-import type { MemorySummary } from "../shared/types.ts";
+import type { MemorySummary, WikiPageSummary } from "../shared/types.ts";
 
-// ---------- resolution context (provided by EditorPane) ----------
+// ---------- resolution context (provided by each editor) ----------
+
+/** What a resolved [[link]] target renders/navigates to. */
+export interface ResolvedLink {
+  title: string;
+  desc: string;
+}
 
 export interface WikiLinkResolution {
-  memories: MemorySummary[];
-  navigate: (slug: string, file: string) => void;
-  slug: string;
+  /** Resolve a [[target]] to a preview, or null if it doesn't exist here. */
+  resolve: (target: string) => ResolvedLink | null;
+  /** Open the target (navigate). Called only when resolve() returned non-null. */
+  open: (target: string) => void;
+  /** Noun for the "not found" tooltip, e.g. "memory" or "coop page". */
+  kind: string;
 }
 
 export const WikiLinkContext = createContext<WikiLinkResolution | null>(null);
 
-function resolveTarget(target: string, memories: MemorySummary[]): MemorySummary | null {
-  const t = target.trim().toLowerCase();
+const norm = (s: string) => s.trim().toLowerCase();
+
+/** Exact-match resolver over memory facts (name / filename). */
+export function resolveMemory(target: string, memories: MemorySummary[]): MemorySummary | null {
+  const t = norm(target);
   if (!t) return null;
-  // Exact matches only (name, filename with or without .md). A loose substring
-  // match would resolve links to unrelated memories and render a false "valid"
-  // chip that navigates to the wrong document, so it's deliberately omitted.
   return (
-    memories.find((m) => m.name.toLowerCase() === t) ??
-    memories.find((m) => m.file.toLowerCase() === t) ??
-    memories.find((m) => m.file.replace(/\.md$/, "").toLowerCase() === t) ??
+    memories.find((m) => norm(m.name) === t) ??
+    memories.find((m) => norm(m.file) === t) ??
+    memories.find((m) => norm(m.file.replace(/\.md$/, "")) === t) ??
+    null
+  );
+}
+
+/** Exact-match resolver over wiki pages in a subject (slug / filename / title). */
+export function resolveWikiPage(target: string, pages: WikiPageSummary[]): WikiPageSummary | null {
+  const t = norm(target);
+  if (!t) return null;
+  return (
+    pages.find((p) => norm(p.pageSlug) === t) ??
+    pages.find((p) => norm(p.file.replace(/\.md$/, "")) === t) ??
+    pages.find((p) => norm(p.file) === t) ??
+    pages.find((p) => norm(p.title) === t) ??
     null
   );
 }
@@ -65,7 +87,7 @@ function resolveTarget(target: string, memories: MemorySummary[]): MemorySummary
 function WikiLinkChip({ target, alias }: { target: string; alias?: string }) {
   const ctx = useContext(WikiLinkContext);
   const [hover, setHover] = useState(false);
-  const resolved = ctx ? resolveTarget(target, ctx.memories) : null;
+  const resolved = ctx ? ctx.resolve(target) : null;
   const label = alias || target;
   return (
     <span
@@ -74,15 +96,15 @@ function WikiLinkChip({ target, alias }: { target: string; alias?: string }) {
       onMouseLeave={() => setHover(false)}
       onClick={(e) => {
         e.stopPropagation();
-        if (resolved && ctx) ctx.navigate(ctx.slug, resolved.file);
+        if (resolved && ctx) ctx.open(target);
       }}
-      title={resolved ? undefined : `no memory named “${target}” in this project`}
+      title={resolved ? undefined : `no ${ctx?.kind ?? "page"} named “${target}” here`}
     >
       ⟦{label}⟧
       {hover && resolved && (
         <span className="wikilink-pop" onClick={(e) => e.stopPropagation()}>
-          <span className="t">{resolved.name}</span>
-          <span className="d">{resolved.description || resolved.file}</span>
+          <span className="t">{resolved.title}</span>
+          <span className="d">{resolved.desc}</span>
         </span>
       )}
     </span>
