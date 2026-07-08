@@ -15,6 +15,8 @@ export interface ProjectSummary {
   factCount: number;
   hasIndex: boolean;
   orphanCount: number;
+  /** number of subject wikis under wiki/ (0 when none) */
+  wikiSubjects: number;
   /** Most recent mtime across memory files, ms epoch */
   lastModifiedMs: number;
 }

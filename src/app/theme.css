@@ -367,6 +367,12 @@ select {
   flex-shrink: 0;
 }
 
+.rail-wiki {
+  color: var(--chip-reference-ink);
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
 /* ============ memory list ============ */
 
 .listpane {

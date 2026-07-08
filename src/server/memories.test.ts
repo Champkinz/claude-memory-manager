@@ -64,6 +64,17 @@ describe("listing", () => {
     expect(projects[0]!.hasIndex).toBe(true);
   });
 
+  test("listProjects includes a wiki-only project (no memory files)", async () => {
+    const wikiOnly = "-Users-test-wiki-only";
+    await mkdir(join(FIXTURE_ROOT, wikiOnly, "wiki", "coop"), { recursive: true });
+    await Bun.write(join(FIXTURE_ROOT, wikiOnly, "wiki", "coop", "index.md"), "---\ntitle: i\nslug: index\nwiki: coop\n---\nx\n");
+    const projects = await listProjects();
+    const p = projects.find((x) => x.slug === wikiOnly);
+    expect(p).toBeDefined();
+    expect(p!.factCount).toBe(0);
+    expect(p!.wikiSubjects).toBe(1);
+  });
+
   test("listMemories parses fields and flags orphans", async () => {
     const memories = await listMemories(SLUG);
     expect(memories).toHaveLength(3);

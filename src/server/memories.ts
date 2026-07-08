@@ -51,13 +51,13 @@ export async function listProjects(): Promise<ProjectSummary[]> {
     } catch {
       continue; // slug with unexpected characters — not a memory project
     }
-    let names: string[];
+    // memory/ (may be absent)
+    let mdFiles: string[] = [];
     try {
-      names = await readdir(dir);
+      mdFiles = (await readdir(dir)).filter((n) => n.endsWith(".md"));
     } catch {
-      continue; // no memory/ dir
+      // no memory/ dir — still include the project if it has a wiki
     }
-    const mdFiles = names.filter((n) => n.endsWith(".md"));
     const facts = mdFiles.filter((n) => n !== INDEX_FILE);
     const hasIndex = mdFiles.includes(INDEX_FILE);
     const indexContent = hasIndex ? await Bun.file(join(dir, INDEX_FILE)).text() : "";
@@ -68,6 +68,20 @@ export async function listProjects(): Promise<ProjectSummary[]> {
       if (s && s.mtimeMs > lastModifiedMs) lastModifiedMs = s.mtimeMs;
       if (f !== INDEX_FILE && hasIndex && !hasIndexLine(indexContent, f)) orphanCount++;
     }
+    // wiki/ subject count (a subject = a subdir containing at least one .md)
+    let wikiSubjects = 0;
+    try {
+      const wentries = await readdir(join(PROJECTS_ROOT, slug, "wiki"), { withFileTypes: true });
+      for (const e of wentries) {
+        if (!e.isDirectory() || e.name.startsWith(".")) continue;
+        const pages = await readdir(join(PROJECTS_ROOT, slug, "wiki", e.name)).catch(() => []);
+        if (pages.some((p) => p.endsWith(".md"))) wikiSubjects++;
+      }
+    } catch {
+      // no wiki/ dir
+    }
+
+    if (facts.length === 0 && !hasIndex && wikiSubjects === 0) continue; // nothing to show
     out.push({
       slug,
       prettyName: prettyNameFromSlug(slug),
@@ -75,10 +89,13 @@ export async function listProjects(): Promise<ProjectSummary[]> {
       factCount: facts.length,
       hasIndex,
       orphanCount,
+      wikiSubjects,
       lastModifiedMs,
     });
   }
-  return out.sort((a, b) => b.factCount - a.factCount || a.prettyName.localeCompare(b.prettyName));
+  return out.sort(
+    (a, b) => b.factCount + b.wikiSubjects - (a.factCount + a.wikiSubjects) || a.prettyName.localeCompare(b.prettyName),
+  );
 }
 
 export async function listMemories(slug: string): Promise<MemorySummary[]> {

@@ -1,4 +1,4 @@
-import { Brain } from "lucide-react";
+import { BookOpen, Brain } from "lucide-react";
 import { useProjects } from "../api.ts";
 import type { ProjectSummary } from "../../shared/types.ts";
 
@@ -32,7 +32,7 @@ export function ProjectRail({
           <div key={i} className="skeleton" style={{ height: 28, margin: "4px 2px" }} />
         ))}
       {projects
-        ?.filter((p) => p.factCount > 0 || p.hasIndex)
+        ?.filter((p) => p.factCount > 0 || p.hasIndex || p.wikiSubjects > 0)
         .map((p) => (
           <button
             key={p.slug}
@@ -47,10 +47,13 @@ export function ProjectRail({
                 title={`${p.orphanCount} memor${p.orphanCount === 1 ? "y" : "ies"} missing from MEMORY.md`}
               />
             )}
+            {p.wikiSubjects > 0 && (
+              <BookOpen size={12} className="rail-wiki" strokeWidth={1.8} aria-label={`${p.wikiSubjects} wiki(s)`} />
+            )}
             <span className="count">{p.factCount}</span>
           </button>
         ))}
-      {projects && projects.filter((p) => p.factCount > 0 || p.hasIndex).length === 0 && (
+      {projects && projects.length === 0 && (
         <div className="empty-state" style={{ height: "auto", padding: 20 }}>
           <Brain size={28} strokeWidth={1.5} />
           <div className="hint">No projects with memory found under ~/.claude/projects</div>
