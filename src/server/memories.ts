@@ -17,12 +17,13 @@ import type {
   MemoryType,
   ProjectSummary,
   SaveRequest,
+  WikiPageDoc,
 } from "../shared/types.ts";
 
 export const INDEX_FILE = "MEMORY.md";
 
 export class ConflictError extends Error {
-  constructor(public current: MemoryDoc) {
+  constructor(public current: MemoryDoc | WikiPageDoc) {
     super("file changed on disk");
   }
 }

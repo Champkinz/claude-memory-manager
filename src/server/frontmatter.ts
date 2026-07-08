@@ -172,3 +172,78 @@ export function newFrontmatter(fields: { name: string; description: string; type
   }) as typeof doc.contents;
   return doc.toString({ lineWidth: 0 });
 }
+
+// ---------- generic flat-field helpers (used by wiki pages) ----------
+
+/** Read a single top-level scalar field from frontmatter, or null. */
+export function readField(fmText: string | null, key: string): string | null {
+  if (fmText == null) return null;
+  const doc = parseDocument(fmText);
+  if (!isMap(doc.contents)) return null;
+  const v = doc.getIn([key], false);
+  return v == null ? null : String(v);
+}
+
+/**
+ * Update top-level scalar fields, byte-preserving untouched nodes. Returns the
+ * original text unchanged when no value actually differs; refuses to rebuild a
+ * non-map frontmatter (returns it untouched) so sequence/scalar content is safe.
+ */
+export function updateFields(
+  fmText: string | null,
+  updates: Record<string, string | undefined>,
+): string | null {
+  const entries = Object.entries(updates).filter(([, v]) => v !== undefined) as [string, string][];
+  if (entries.length === 0) return fmText;
+  const doc: Document = parseDocument(fmText ?? "");
+  if (doc.contents == null) {
+    const fresh = parseDocument("{}\n");
+    fresh.contents = fresh.createNode({}) as typeof fresh.contents;
+    for (const [k, v] of entries) fresh.set(k, v);
+    return fresh.toString({ lineWidth: 0 });
+  }
+  if (!isMap(doc.contents)) return fmText; // don't destroy sequence/scalar frontmatter
+  let changed = false;
+  for (const [k, v] of entries) {
+    const cur = doc.getIn([k], false);
+    if ((cur == null ? null : String(cur)) !== v) {
+      doc.set(k, v);
+      changed = true;
+    }
+  }
+  return changed ? doc.toString({ lineWidth: 0 }) : fmText;
+}
+
+/** All top-level scalar keys as a flat map (for the info popover). */
+export function readAllFields(fmText: string | null, skip: Set<string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (fmText == null) return out;
+  const doc = parseDocument(fmText);
+  if (!isMap(doc.contents)) return out;
+  for (const pair of doc.contents.items) {
+    const k = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+    if (skip.has(k)) continue;
+    const v = pair.value;
+    out[k] = v == null ? "" : isScalar(v) ? String(v.value) : String(v);
+  }
+  return out;
+}
+
+/** Build fresh frontmatter for a new wiki page (flat shape per wiki/SCHEMA.md). */
+export function newWikiFrontmatter(fields: {
+  title: string;
+  slug: string;
+  wiki: string;
+  updated: string;
+  source: string;
+}): string {
+  const doc = parseDocument("{}");
+  doc.contents = doc.createNode({
+    title: fields.title,
+    slug: fields.slug,
+    wiki: fields.wiki,
+    updated: fields.updated,
+    source: fields.source,
+  }) as typeof doc.contents;
+  return doc.toString({ lineWidth: 0 });
+}

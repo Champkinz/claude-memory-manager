@@ -13,11 +13,30 @@ import {
   undoDelete,
 } from "./memories.ts";
 import { listHistory, readHistoryVersion } from "./history.ts";
+import {
+  createWikiPage,
+  createWikiSubject,
+  deleteWikiPage,
+  listWiki,
+  listWikiPages,
+  readWikiDoc,
+  restoreWikiVersion,
+  saveWikiDoc,
+  undoDeleteWikiPage,
+  wikiHistory,
+  wikiHistoryVersion,
+} from "./wiki.ts";
 import { search } from "./search.ts";
 import { subscribe } from "./watch.ts";
 import { PathError, PROJECTS_ROOT } from "./paths.ts";
 import { denialReason } from "./security.ts";
-import type { CreateRequest, SaveRequest } from "../shared/types.ts";
+import type {
+  CreateRequest,
+  SaveRequest,
+  WikiCreatePageRequest,
+  WikiCreateSubjectRequest,
+  WikiSaveRequest,
+} from "../shared/types.ts";
 
 const PORT = Number(process.env.CMM_PORT ?? 4747);
 
@@ -28,6 +47,11 @@ const json = (data: unknown, status = 200) =>
 function securityDenial(req: Request): Response | null {
   const reason = denialReason(req);
   return reason ? json({ error: `forbidden: ${reason}` }, 403) : null;
+}
+
+/** Map the "_root" subject sentinel (wiki-root SCHEMA.md) to "". */
+function subOf(req: { params: { subject: string } }): string {
+  return req.params.subject === "_root" ? "" : req.params.subject;
 }
 
 function errorResponse(err: unknown): Response {
@@ -137,6 +161,73 @@ const server = Bun.serve({
         guard(req, async () => {
           const q = new URL(req.url).searchParams.get("q") ?? "";
           return json(await search(q));
+        }),
+    },
+
+    // ---------- wiki ----------
+    // Subject "_root" addresses the wiki-root SCHEMA.md (maps to subject "").
+
+    "/api/projects/:slug/wiki": {
+      GET: (req) => guard(req, async () => json(await listWiki(req.params.slug))),
+      POST: (req) =>
+        guard(req, async () => {
+          const body = (await req.json()) as
+            | ({ kind: "page" } & WikiCreatePageRequest)
+            | ({ kind: "subject" } & WikiCreateSubjectRequest);
+          if (body.kind === "subject") return json(await createWikiSubject(body), 201);
+          return json(await createWikiPage(body), 201);
+        }),
+    },
+
+    "/api/projects/:slug/wiki/:subject/pages": {
+      GET: (req) =>
+        guard(req, async () => json(await listWikiPages(req.params.slug, req.params.subject))),
+    },
+
+    "/api/projects/:slug/wiki/:subject/:file": {
+      GET: (req) =>
+        guard(req, async () => json(await readWikiDoc(req.params.slug, subOf(req), decodeURIComponent(req.params.file)))),
+      PUT: (req) =>
+        guard(req, async () => {
+          const payload = (await req.json()) as WikiSaveRequest;
+          const result = await saveWikiDoc(req.params.slug, subOf(req), decodeURIComponent(req.params.file), payload);
+          return json({ ok: true, ...result });
+        }),
+      DELETE: (req) =>
+        guard(req, async () => {
+          await deleteWikiPage(req.params.slug, subOf(req), decodeURIComponent(req.params.file));
+          return json({ ok: true });
+        }),
+    },
+
+    "/api/projects/:slug/wiki/:subject/:file/undo-delete": {
+      POST: (req) =>
+        guard(req, async () => {
+          const result = await undoDeleteWikiPage(req.params.slug, subOf(req), decodeURIComponent(req.params.file));
+          return json({ ok: true, ...result });
+        }),
+    },
+
+    "/api/projects/:slug/wiki/:subject/:file/history": {
+      GET: (req) =>
+        guard(req, async () => json(await wikiHistory(req.params.slug, subOf(req), decodeURIComponent(req.params.file)))),
+    },
+
+    "/api/projects/:slug/wiki/:subject/:file/history/:id": {
+      GET: (req) =>
+        guard(req, async () => {
+          const content = await wikiHistoryVersion(
+            req.params.slug, subOf(req), decodeURIComponent(req.params.file), req.params.id,
+          );
+          if (content === null) return json({ error: "not found" }, 404);
+          return json({ content });
+        }),
+      POST: (req) =>
+        guard(req, async () => {
+          const result = await restoreWikiVersion(
+            req.params.slug, subOf(req), decodeURIComponent(req.params.file), req.params.id,
+          );
+          return json({ ok: true, ...result });
         }),
     },
 

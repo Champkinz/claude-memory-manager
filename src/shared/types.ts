@@ -97,6 +97,87 @@ export interface CreateRequest {
   body: string;
 }
 
+// ---------- wiki ----------
+
+/** One page inside a subject wiki. */
+export interface WikiPageSummary {
+  slug: string;
+  subject: string;
+  /** file name, e.g. "overview.md" */
+  file: string;
+  /** frontmatter title (falls back to filename) */
+  title: string;
+  /** frontmatter slug (the [[link]] key; falls back to filename stem) */
+  pageSlug: string;
+  updated: string | null;
+  mtimeMs: number;
+  sizeBytes: number;
+  /** true for index.md — the subject's catalog page */
+  isIndex: boolean;
+}
+
+/** A subject wiki (folder under wiki/). */
+export interface WikiSubjectSummary {
+  slug: string;
+  subject: string;
+  pageCount: number;
+  lastModifiedMs: number;
+}
+
+/** All wikis for a project. */
+export interface WikiOverview {
+  slug: string;
+  hasSchema: boolean;
+  subjects: WikiSubjectSummary[];
+}
+
+/** Full wiki page document for the editor. */
+export interface WikiPageDoc {
+  slug: string;
+  subject: string;
+  file: string;
+  /** body markdown with frontmatter stripped (whole file for SCHEMA.md/index.md) */
+  body: string;
+  fields: {
+    title: string | null;
+    pageSlug: string | null;
+    wiki: string | null;
+    updated: string | null;
+    source: string | null;
+  };
+  extraFields: Record<string, string>;
+  raw: string;
+  mtimeMs: number;
+  hash: string;
+  /** SCHEMA.md or index.md — edited as source, not WYSIWYG */
+  isSource: boolean;
+}
+
+export interface WikiSaveRequest {
+  body: string;
+  fields?: { title?: string; source?: string };
+  raw?: string;
+  baseMtimeMs: number;
+  baseHash?: string;
+  /** today's date (YYYY-MM-DD) to stamp into `updated` on a real edit */
+  today?: string;
+}
+
+export interface WikiCreatePageRequest {
+  slug: string;
+  subject: string;
+  title: string;
+  source?: string;
+  body: string;
+  today?: string;
+}
+
+export interface WikiCreateSubjectRequest {
+  slug: string;
+  subject: string;
+  today?: string;
+}
+
 export interface SearchHit {
   slug: string;
   prettyName: string;
