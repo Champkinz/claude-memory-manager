@@ -29,6 +29,13 @@ bun start          # http://127.0.0.1:4747
   appended / removed / kept in sync automatically (targeted single-line edits —
   the hand-written index structure is never regenerated). Delete shows an
   **Undo** toast that restores the file and its index line from history.
+- **Subject wikis** — the `wiki/<subject>/` multi-page knowledge bases (Karpathy
+  LLM-Wiki pattern) show as a **Wikis** section in the list, one collapsible group
+  per subject with `index.md` pinned and `SCHEMA.md` at the root. Pages edit in the
+  same WYSIWYG editor (flat `title/slug/wiki/updated/source` frontmatter; `updated`
+  auto-bumped on save); `SCHEMA.md`/`index.md` edit as source. `[[slug]]` links
+  resolve to pages within the same subject. Create page/subject, delete + undo.
+  Wiki-only projects (no `memory/`) still appear in the rail.
 - **Orphan detection** — facts missing from their index get a badge and a
   one-click "add to index".
 - **Live sync** — chokidar watches the memory dirs and pushes SSE events; when a
@@ -63,7 +70,8 @@ src/
     paths.ts       roots + slug/file validation
     frontmatter.ts lossless YAML round-trip
     memories.ts    list/read/save/create/delete + index sync
-    history.ts     app-owned last-N snapshots
+    wiki.ts        subject wikis: list/read/save/create/delete/undo
+    history.ts     app-owned last-N snapshots (memory + wiki)
     watch.ts       chokidar → SSE
     search.ts      cross-project scan + scoring
   app/             React 19 SPA (bundled by Bun HTML imports)
