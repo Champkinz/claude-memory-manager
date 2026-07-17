@@ -7,10 +7,11 @@
  * Spawns the standalone binary against throwaway temp fixture roots (never the
  * user's real ~/.claude) and asserts the server actually works:
  *   1. readiness  — TCP connect to 127.0.0.1:<port> (poll 100ms, timeout 15s)
- *   2. GET  /api/projects            -> fixture project present
- *   3. GET  /api/projects/.../<fact> -> fact content round-trips
- *   4. PUT  same content back        -> { ok: true } (no-op save path; safe)
- *   5. SSE  /api/events              -> ": connected" preamble arrives
+ *   2. GET  /                        -> compiled SPA HTML + bundled JS chunk served
+ *   3. GET  /api/projects            -> fixture project present
+ *   4. GET  /api/projects/.../<fact> -> fact content round-trips
+ *   5. PUT  same content back        -> { ok: true } (no-op save path; safe)
+ *   6. SSE  /api/events              -> ": connected" preamble arrives
  * Then it kills the child and exits 0 on success, non-zero (with a clear
  * message) on any failure.
  *
@@ -142,7 +143,36 @@ async function main() {
     await waitForReady(port, child);
     ok(`sidecar ready on ${HOST}:${port}`);
 
-    // ---- 1. GET /api/projects ----
+    // ---- 1. GET / (compiled SPA, incl. bundled JS chunk — Bun issue #16706 guard) ----
+    const spaRes = await fetch(`${base}/`);
+    if (!spaRes.ok) fail(`GET / -> ${spaRes.status}`);
+    const contentType = spaRes.headers.get("content-type") ?? "";
+    if (!contentType.includes("text/html")) {
+      fail(`GET / content-type expected to contain "text/html", got ${JSON.stringify(contentType)}`);
+    }
+    const html = await spaRes.text();
+    if (!html.includes('<div id="root">')) {
+      fail(`GET / body missing SPA root element '<div id="root">' (got ${html.length} bytes)`);
+    }
+    const scriptMatch = html.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/);
+    if (!scriptMatch) {
+      fail(`GET / body has no <script type="module" ... src="..."> tag referencing a bundled chunk`);
+    }
+    const chunkSrc = scriptMatch[1];
+    const chunkUrl = new URL(chunkSrc, base + "/");
+    const chunkRes = await fetch(chunkUrl);
+    if (!chunkRes.ok) fail(`GET ${chunkUrl} (bundled JS chunk) -> ${chunkRes.status}`);
+    const chunkContentType = chunkRes.headers.get("content-type") ?? "";
+    if (!/javascript/.test(chunkContentType)) {
+      fail(`GET ${chunkUrl} content-type expected to contain "javascript", got ${JSON.stringify(chunkContentType)}`);
+    }
+    const chunkBody = await chunkRes.arrayBuffer();
+    if (chunkBody.byteLength <= 500_000) {
+      fail(`GET ${chunkUrl} body expected > 500000 bytes (real bundle), got ${chunkBody.byteLength} bytes — looks like a stub or path string, not the compiled SPA bundle`);
+    }
+    ok(`GET / serves SPA shell + bundled chunk ${chunkSrc} (${chunkBody.byteLength} bytes)`);
+
+    // ---- 2. GET /api/projects ----
     const projRes = await fetch(`${base}/api/projects`);
     if (!projRes.ok) fail(`GET /api/projects -> ${projRes.status}`);
     const projects = (await projRes.json()) as Array<{ slug: string; factCount: number }>;
@@ -151,7 +181,7 @@ async function main() {
     if (proj.factCount < 1) fail(`fixture project reports factCount=${proj.factCount}, expected >= 1`);
     ok(`GET /api/projects lists "${SLUG}" (factCount=${proj.factCount})`);
 
-    // ---- 2. GET the fact ----
+    // ---- 3. GET the fact ----
     const url = `${base}/api/projects/${SLUG}/memories/${encodeURIComponent(FACT_FILE)}`;
     const getRes = await fetch(url);
     if (!getRes.ok) fail(`GET fact -> ${getRes.status}`);
@@ -159,7 +189,7 @@ async function main() {
     if (doc.raw !== FACT_CONTENT) fail("GET fact content did not match fixture");
     ok("GET fact returns fixture content verbatim");
 
-    // ---- 3. PUT the SAME content back (no-op save path; never mutates real data) ----
+    // ---- 4. PUT the SAME content back (no-op save path; never mutates real data) ----
     const putRes = await fetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -170,7 +200,7 @@ async function main() {
     if (!put.ok) fail(`PUT fact returned ok=false: ${JSON.stringify(put)}`);
     ok(`PUT same content -> ok:true${put.noop ? " (noop)" : ""}`);
 
-    // ---- 4. SSE preamble ----
+    // ---- 5. SSE preamble ----
     // EventSource silently drops comment lines (":..."), so read the raw stream
     // to assert the ": connected" preamble that index.ts emits on open.
     const sseCtl = new AbortController();
