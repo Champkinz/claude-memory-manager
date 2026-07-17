@@ -130,7 +130,9 @@ cp -f "$UNI_BIN"  "$BIN_DIR/${SIDECAR_BASE}-${UNI_SUFFIX}"
 
 log "verifying signatures"
 for suf in "$ARM_SUFFIX" "$X64_SUFFIX" "$UNI_SUFFIX"; do
-  codesign --verify --verbose=1 "$BIN_DIR/${SIDECAR_BASE}-${suf}" 2>&1 | sed 's/^/  /' || true
+  output=$(codesign --verify --verbose=1 "$BIN_DIR/${SIDECAR_BASE}-${suf}" 2>&1) || \
+    die "signature verification failed for ${suf} ($BIN_DIR/${SIDECAR_BASE}-${suf})"
+  echo "$output" | sed 's/^/  /'
 done
 
 log "produced:"
