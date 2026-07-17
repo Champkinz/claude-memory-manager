@@ -48,8 +48,7 @@ const MEMORY_INDEX = `# Memory Index
 `;
 
 function fail(msg: string): never {
-  console.error(`\x1b[1;31m✗ smoke FAILED:\x1b[0m ${msg}`);
-  process.exit(1);
+  throw new Error(msg);
 }
 function ok(msg: string) {
   console.log(`\x1b[1;32m✓\x1b[0m ${msg}`);
@@ -228,8 +227,12 @@ async function main() {
   } catch (err) {
     if (stderr.trim()) console.error(`\n--- sidecar stderr ---\n${stderr.trim()}\n----------------------`);
     await cleanup();
-    fail(err instanceof Error ? err.message : String(err));
+    throw err;
   }
 }
 
-main();
+main().catch((err) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(`\x1b[1;31m✗ smoke FAILED:\x1b[0m ${msg}`);
+  process.exit(1);
+});
