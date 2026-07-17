@@ -6,7 +6,11 @@
   "scripts": {
     "start": "bun run src/server/index.ts",
     "dev": "bun --hot src/server/index.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "sidecar:build": "bash scripts/build-sidecar.sh"
+  },
+  "engines": {
+    "bun": ">=1.2.17"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",
