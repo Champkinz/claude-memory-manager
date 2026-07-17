@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capabilities for the runtime-created main window. NB: the shell/updater/dialog work is driven from Rust (main.rs), not from the localhost web page, so the localhost page is deliberately granted NO Tauri IPC (no `remote` block). The shell scope below is still required because tauri-plugin-shell validates the sidecar spawn against the ACL even when the spawn originates in Rust.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "binaries/cmm-server",
+          "sidecar": true
+        }
+      ]
+    },
+    "updater:default",
+    "dialog:allow-message"
+  ]
+}

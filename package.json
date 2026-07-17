@@ -8,7 +8,9 @@
     "dev": "bun --hot src/server/index.ts",
     "test": "bun test",
     "sidecar:build": "bash scripts/build-sidecar.sh",
-    "sidecar:smoke": "bun run scripts/smoke-sidecar.ts"
+    "sidecar:smoke": "bun run scripts/smoke-sidecar.ts",
+    "desktop:dev": "bunx @tauri-apps/cli dev",
+    "desktop:build": "bunx @tauri-apps/cli build"
   },
   "engines": {
     "bun": ">=1.2.17"

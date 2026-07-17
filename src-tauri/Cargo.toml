@@ -1,0 +1,32 @@
+[package]
+name = "claude-memory-manager"
+version = "0.1.0"
+description = "Claude Memory Manager"
+authors = ["Baby Journey"]
+edition = "2021"
+rust-version = "1.77.2"
+
+# Single binary crate. The whole desktop-shell lifecycle lives in src/main.rs
+# (no lib.rs) because this app is macOS-desktop only and has no mobile target.
+[[bin]]
+name = "claude-memory-manager"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+# native-tls => uses the macOS Security.framework, so no OpenSSL/vendored deps
+# are needed for the signature/HTTPS work the updater performs.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
