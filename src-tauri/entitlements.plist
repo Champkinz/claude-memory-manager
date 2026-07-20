@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+		Required. The bundled cmm-server sidecar is a Bun-compiled standalone
+		binary that embeds JavaScriptCore. On Apple Silicon, JSC allocates its
+		JIT region via MAP_JIT; under the hardened runtime that Tauri applies
+		to the bundle, that RWX mapping is only permitted with this
+		entitlement. Without it, JSC cannot allocate executable memory and
+		the sidecar dies at boot with SIGTRAP (signal 5): "Ran out of
+		executable memory while allocating N bytes."
+	-->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+
+	<!--
+		Required for the x86_64 slice of our Universal 2 binary. On x86_64,
+		JSC's baseline/DFG tiers can write into RWX memory allocated without
+		MAP_JIT, a path that `allow-jit` alone does not cover under the
+		hardened runtime. Since we ship a Universal 2 build, this is needed
+		so the same binary boots correctly on Intel Macs too.
+	-->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+
+	<!--
+		Deliberately OMITTED: com.apple.security.cs.disable-library-validation.
+		cmm-server is a single self-contained pure-JS binary (chokidar v5 has
+		no native fsevents addon, so no native dylibs are dlopen'd at
+		runtime). This entitlement would only be needed if the server ever
+		loaded unsigned third-party dylibs/frameworks at runtime; adding it
+		now would needlessly weaken the hardened runtime.
+	-->
+</dict>
+</plist>
