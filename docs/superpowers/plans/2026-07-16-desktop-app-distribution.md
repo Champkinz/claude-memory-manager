@@ -8,6 +8,33 @@
 
 **Tech Stack:** Bun (server + compile), React 19 / MDXEditor (unchanged UI), Tauri v2 + Rust (shell), `tauri-plugin-shell` / `-updater` / `-single-instance` / `-dialog`, GitHub Actions + `tauri-action` (CI), GitHub Releases (distribution + update feed).
 
+## Execution corrections (discovered during implementation — 2026-07-17..21)
+
+> M0 and M1 were executed and the app now builds, installs, launches, and serves real data on
+> macOS (Tauri 2.11.5, Bun 1.2.19, Rust 1.97.1). Live execution proved the embedded code below wrong
+> in these places. The **committed repo is the source of truth**; apply these when reading the plan.
+
+1. **[M1.2 code] `WebviewUrl` import path.** `tauri::webview::WebviewUrl` is private in Tauri 2.11.x
+   (E0603). Use `tauri::WebviewUrl`.
+2. **[M1.1 Cargo.toml] Missing dependency.** `tauri::generate_context!()` expands to code that needs
+   `serde_json` in the crate's own namespace (E0433). Add `serde_json = "1"` to `[dependencies]`.
+3. **[M1.2 code] `open_main_window` borrow.** The `run_on_main_thread` closure needs its own `app`
+   clone made before the closure (E0505 move-vs-borrow). Same behavior, extra clone.
+4. **[STRUCTURAL — entitlements are an M1 requirement, not M4].** The plan places `entitlements.plist`
+   at M4 and states hardened-runtime entitlements "only matter once hardened runtime is turned on — an
+   unsigned app has no such restrictions." **This is false.** Tauri's bundler applies the hardened
+   runtime to the embedded sidecar even for ad-hoc (`signingIdentity: "-"`) builds
+   (`flags=0x10002(adhoc,runtime)`), so the Bun/JavaScriptCore sidecar is denied JIT pages and dies at
+   boot (`SIGTRAP`, "Ran out of executable memory"). `src-tauri/entitlements.plist` (with
+   `com.apple.security.cs.allow-jit` + `allow-unsigned-executable-memory`) and the
+   `bundle.macOS.entitlements` key must be added at **M1**, not M4. Verified finding: that config key
+   **does** propagate to the embedded `externalBin` sidecar, so no post-bundle re-sign step is needed —
+   which de-risks the M4 signing work.
+5. **[M1.2 / M2 note] `desktop:build` exit code.** `bun run desktop:build` exits 1 once
+   `plugins.updater.pubkey` is set but `TAURI_SIGNING_PRIVATE_KEY` is not (updater-artifact signing,
+   wired at M2.1). The `.app`, `.dmg`, and `.app.tar.gz` are all produced *before* that failure — judge
+   success by artifacts, not exit code, until M2.1 provides the key.
+
 ## Global Constraints
 
 Every task's requirements implicitly include these. Values are copied verbatim from the spec (`docs/superpowers/specs/2026-07-16-desktop-app-distribution-design.md`) and the shared build contract.
