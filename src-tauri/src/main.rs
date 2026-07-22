@@ -246,7 +246,10 @@ fn spawn_server(app: &AppHandle, port: u16) -> Result<CommandChild, String> {
                             payload.code, payload.signal
                         ),
                     );
-                    handle_termination(app.clone());
+                    // Restart drives a BLOCKING health-poll (up to 15s); run it on a
+                    // std::thread so it never stalls a tokio worker.
+                    let restart_app = app.clone();
+                    std::thread::spawn(move || handle_termination(restart_app));
                     break;
                 }
                 _ => {}
@@ -288,9 +291,12 @@ fn handle_termination(app: AppHandle) {
                     let _ = win.eval("window.location.reload()");
                 }
             } else {
-                log_line(&app, "[restart] health check failed; escalating");
+                // Do NOT recurse here: kill the unhealthy child and return. Its own
+                // monitor fires Terminated, which re-enters handle_termination on a
+                // fresh std::thread — a single linear restart chain, one attempt per
+                // fetch_add, no child ever overwritten without being killed first.
+                log_line(&app, "[restart] health check failed; killing and retrying");
                 kill_server(&app);
-                handle_termination(app.clone());
             }
         }
         Err(e) => {
@@ -317,14 +323,20 @@ fn open_main_window(app: &AppHandle, port: u16) {
                         .min_inner_size(900.0, 600.0)
                         .build();
                 if let Err(e) = built {
+                    // Window creation failed after health passed: we'd otherwise run
+                    // with a live sidecar, no window, and no recovery. Log the reason,
+                    // then exit rather than linger headless. (No dialog here — showing a
+                    // modal from inside run_on_main_thread risks main-thread reentrancy.)
                     log_line(&app, &format!("[window] build failed: {e}"));
+                    app.exit(1);
                 }
             }
             Err(e) => log_line(&app, &format!("[window] invalid url {url}: {e}")),
         }
     });
     if let Err(e) = dispatched {
-        eprintln!("run_on_main_thread failed: {e}");
+        // In a bundled .app, stderr is discarded — log to the file instead.
+        log_line(&app, &format!("run_on_main_thread failed: {e}"));
     }
 }
 

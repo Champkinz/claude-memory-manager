@@ -15,11 +15,13 @@
 	<true/>
 
 	<!--
-		Required for the x86_64 slice of our Universal 2 binary. On x86_64,
-		JSC's baseline/DFG tiers can write into RWX memory allocated without
-		MAP_JIT, a path that `allow-jit` alone does not cover under the
-		hardened runtime. Since we ship a Universal 2 build, this is needed
-		so the same binary boots correctly on Intel Macs too.
+		Retained for the x86_64 slice of the Universal 2 build produced by CI
+		at M3. On x86_64, JSC's baseline/DFG tiers can write into RWX memory
+		allocated without MAP_JIT, a path that `allow-jit` alone does not cover
+		under the hardened runtime. The current local build is aarch64-only
+		(the produced DMG is ..._aarch64.dmg and only cmm-server-aarch64-apple-darwin
+		is bundled), so on Apple Silicon this entitlement is inert and harmless;
+		it is kept here so the forthcoming Universal 2 binary boots on Intel Macs too.
 	-->
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
