@@ -112,7 +112,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Claude Memory Manager")
         .run(|app, event| {
-            if let RunEvent::ExitRequested { .. } = event {
+            // macOS delivers an Apple-Event quit (Cmd-Q, menu Quit, Dock → Quit) as
+            // RunEvent::Exit, NOT ExitRequested — so the sidecar must be killed on
+            // BOTH, or a ~68MB Bun process orphans on every quit. Running both is
+            // safe: kill_server take()s the child, so a second call is a no-op;
+            // shutting_down suppresses the restart monitor during teardown.
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
                 app.state::<ServerState>()
                     .shutting_down
                     .store(true, Ordering::SeqCst);
