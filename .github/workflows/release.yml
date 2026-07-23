@@ -1,0 +1,140 @@
+# Release pipeline for Claude Memory Manager (macOS-only, Tauri v2).
+#
+# Builds a Universal 2 (arm64 + Intel) macOS app around the compiled-Bun
+# "cmm-server" sidecar, ed25519-signs the auto-updater artifacts, and publishes
+# a DRAFT GitHub Release carrying the DMG (manual download) and the .app tarball
+# + latest.json (Tauri updater feed).
+#
+# Beta stage: the app is Apple-UNSIGNED but ad-hoc signed
+# (tauri.conf.json bundle.macOS.signingIdentity = "-", and the sidecar is
+# `codesign -s -`'d inside scripts/build-sidecar.sh). Developer ID signing +
+# notarization slot in later at M4 with NO restructuring — see the commented
+# `env:` block on the tauri-action step below.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*" # e.g. v0.1.0 — app version is read from package.json "version"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0). Defaults to the current ref."
+        required: false
+        default: ""
+
+# tauri-action creates/edits a GitHub Release, so the job needs write access to
+# repo contents (releases). The default GITHUB_TOKEN is sufficient.
+permissions:
+  contents: write
+
+# Never let two releases for the same ref race each other.
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  macos-universal:
+    name: Build & release (macOS Universal 2)
+    # macos-14 is the Apple Silicon (M1) runner. Building here keeps the native
+    # arm64 half native; the x86_64 half is cross-compiled (Bun via
+    # --target=bun-darwin-x64 in build-sidecar.sh, Rust via the x86_64 target
+    # installed below), then merged with `lipo` into Universal 2.
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Universal 2 REQUIRES both Rust targets: cargo builds the Tauri shell for
+      # each arch and `tauri build --target universal-apple-darwin` lipos them.
+      - name: Install Rust (stable) with both Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # Cache Rust build artifacts for the Tauri shell (src-tauri/).
+      - name: Cache cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # Pinned Bun for the compile toolchain. MUST be >= 1.2.17 and MUST NOT be
+      # 1.3.12 (Mach-O signature-truncation regression that corrupts the ad-hoc
+      # signed sidecar). 1.2.19 is the pinned known-good build toolchain.
+      - name: Install Bun (pinned build toolchain)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.19
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Compiles src/server/index.ts twice (bun-darwin-arm64 + bun-darwin-x64),
+      # ad-hoc codesigns each (`codesign -s - --force`), and lipos them into the
+      # Universal 2 sidecar. Produces, under src-tauri/binaries/:
+      #   cmm-server-aarch64-apple-darwin
+      #   cmm-server-x86_64-apple-darwin
+      #   cmm-server-universal-apple-darwin   <- consumed by the Universal 2 build
+      - name: Build Universal 2 sidecar
+        run: bash scripts/build-sidecar.sh
+
+      # Spawns the compiled sidecar (CMM_PORT=<free port>, NODE_ENV=production),
+      # waits for the loopback TCP port, exercises the API + SSE, and exits
+      # non-zero on failure. Gates the release on a working compiled binary
+      # BEFORE the expensive `tauri build`.
+      - name: Smoke-test the sidecar
+        run: bun run sidecar:smoke src-tauri/binaries/cmm-server-universal-apple-darwin
+
+      - name: Build, sign & publish (tauri-action)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          # Lets tauri-action create/upload the GitHub Release.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # ---- ed25519 auto-updater signing (REQUIRED at beta stage) ----
+          # These two secrets are what makes the updater work from day one,
+          # independent of Apple signing. Without them tauri-action cannot
+          # produce the `.sig` for the .app tarball and latest.json is useless.
+          # The matching PUBLIC key lives in tauri.conf.json
+          # (plugins.updater.pubkey); generate the pair with `tauri signer generate`.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+          # ============================================================
+          # TODO-at-M4: Apple Developer ID signing + notarization.
+          # Uncomment this block (and set the matching repo secrets) to flip
+          # from ad-hoc to Developer ID. NO other change to this workflow is
+          # needed — tauri-action reads these straight from the environment,
+          # and tauri.conf.json bundle.macOS.signingIdentity flips from "-" to
+          # the Developer ID identity at the same time.
+          #
+          #   # -- code signing --
+          #   APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}                     # base64 of the Developer ID .p12
+          #   APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}   # .p12 export password
+          #   APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}           # e.g. "Developer ID Application: … (TEAMID)"
+          #   KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}                     # transient CI keychain password
+          #   # -- notarization (Apple ID method) --
+          #   APPLE_ID: ${{ secrets.APPLE_ID }}                                       # Apple account email
+          #   APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}                           # app-specific password
+          #   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}                             # 10-char Team ID
+          # ============================================================
+        with:
+          # tagName drives which release is created/updated. On a tag push
+          # github.ref_name is the tag (e.g. v0.1.0); workflow_dispatch can pass
+          # an explicit tag input.
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: "Claude Memory Manager ${{ github.event.inputs.tag || github.ref_name }}"
+          releaseBody: "See the assets below. macOS Universal 2 build."
+          # Draft so a human reviews before it becomes the updater's "latest".
+          releaseDraft: true
+          prerelease: false
+          # Universal 2: one binary for arm64 + Intel. Requires both Rust targets
+          # (installed above) and the universal sidecar (built above).
+          args: --target universal-apple-darwin
+          # Auto-generate + upload latest.json (the Tauri updater feed). Default
+          # is already true; set explicitly for intent. tauri-action derives the
+          # per-arch entries and embeds the ed25519 signatures of the .app.tar.gz
+          # updater artifact it produces.
+          uploadUpdaterJson: true
